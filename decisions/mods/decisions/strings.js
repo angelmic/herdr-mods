@@ -40,6 +40,11 @@ const en = {
       : `was decided: ${label}${note ? `. Note: ${note}` : ""}`;
     return `[decisions panel] "${title}" ${outcome}. File: ${path} (the file is the source of truth; move it to ${dir}/done/ when you have handled it)`;
   },
+  answerInOrder: (title) => `The session asks these one after another: answer "${title}" first.`,
+  answeredDialog: (terminal) => `Answered the question ${terminal} is showing.`,
+  dialogReply: ({ title, rejected, label, note }) => rejected
+    ? `[decisions panel] I rejected "${title}"${note ? `. Reason: ${note}` : ""}. Do not proceed as proposed; adjust to the reason.`
+    : `[decisions panel] For "${title}" I chose: ${label}${note ? `. Note: ${note}` : ""}.`,
 };
 
 const zhTW = {
@@ -81,6 +86,11 @@ const zhTW = {
       : `已決定：${label}${note ? `。備註：${note}` : ""}`;
     return `[決策面板] 「${title}」${outcome}。決策檔：${path}（以檔案內容為準；處理完請把檔案移到 ${dir}/done/）`;
   },
+  answerInOrder: (title) => `Session 會依序問這幾題，請先回答「${title}」`,
+  answeredDialog: (terminal) => `已替 ${terminal} 回答它正在問的題目`,
+  dialogReply: ({ title, rejected, label, note }) => rejected
+    ? `[決策面板] 「${title}」我駁回${note ? `。原因：${note}` : ""}。請不要照原提案進行，依原因調整後續做法。`
+    : `[決策面板] 「${title}」我選：${label}${note ? `。備註：${note}` : ""}。`,
 };
 
 const LANGUAGES = { en, "zh-TW": zhTW };

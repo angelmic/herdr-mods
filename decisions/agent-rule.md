@@ -12,7 +12,12 @@ stopping.
 - You finished a piece of work and need approval for the next step, such as pushing after a commit.
 
 Don't write one when the answer follows from the code, the docs or a sensible default, or when you
-are fully blocked with nothing else to do. Then ask in the chat.
+are fully blocked with nothing else to do. Then ask with AskUserQuestion.
+
+Inside Herdr, the `ask-mirror` hook copies an AskUserQuestion onto the panel: the dialog still shows
+in the terminal (and the phone app), the panel lists the same question, and an answer from either
+side reaches your dialog. You don't write a file for it, and don't avoid AskUserQuestion to get on
+the panel.
 
 ## How to write it
 

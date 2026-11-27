@@ -71,6 +71,25 @@ cp decisions/hooks/decision-file-guard.py ~/.claude/hooks/
 - 不在 Herdr 裡（沒有 `HC_TERMINAL_ID`）或不在 git repo 時不作用。
 - 它是比對句型，所以回報「你決定了 A，已經做完」也會中，代價是多一輪回覆。
 
+### AskUserQuestion 同步到面板（Claude Code）
+
+[`hooks/ask-mirror.py`](hooks/ask-mirror.py) 會把 Claude Code 用 AskUserQuestion 問的題目也放上面板，
+在桌機或手機 app 都能回答。每一題會寫成一個標記 `source: askuserquestion` 的待決策檔。
+在面板按下選項時，面板會在該 session 的選擇題對話框按下對應的數字鍵；如果是多題中的最後一題，
+還會再按「Submit answers」。駁回、附備註，或選第九個以後的選項時，會先按 Esc 關掉對話框，
+改用文字送出你的回覆。在終端或手機上回答時，答案會寫回決策檔。不論在哪裡回答，檔案最後都會移到 `.decisions/done/`。
+
+```sh
+cp decisions/hooks/ask-mirror.py ~/.claude/hooks/
+```
+
+在 `~/.claude/settings.json` 的 `PreToolUse`（matcher `AskUserQuestion`）、`PostToolUse`
+（matcher `AskUserQuestion`）和 `Stop` 都登記 `python3 ~/.claude/hooks/ask-mirror.py`，寫法見英文版 README。
+
+- 同一次呼叫裡有好幾題時，在面板上要依序回答，因為對話框是一題接一題問的。
+- 對話框沒回答就關掉時（取消，或被別的 hook 擋下），對應的卡片會在下一次提問或該回合結束時從面板移除。
+- 還不支援 Codex。
+
 ### 選項
 
 寫在區塊的 `content.props`：

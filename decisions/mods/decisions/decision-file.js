@@ -43,8 +43,28 @@ export function parse(text, path) {
     options: parseOptions(meta.options),
     decision: unquote(meta.decision ?? ""),
     note: unquote(meta.note ?? ""),
+    // Set by hooks/ask-mirror.py on a copy of a question the session is showing (AskUserQuestion).
+    source: unquote(meta.source ?? ""),
+    askId: unquote(meta.ask_id ?? ""),
+    askIndex: Number(unquote(meta.ask_index ?? "")) || 0,
+    askCount: Number(unquote(meta.ask_count ?? "")) || 0,
     body: match[2].trim(),
   };
+}
+
+export const ASKED = "askuserquestion";
+
+/**
+ * The keys that answer a mirrored AskUserQuestion dialog with option `choice`: its number, and on
+ * the last of several questions also "1" for the dialog's "Submit answers". Null when the choice is
+ * not one of the first nine options, which the dialog has no number key for.
+ */
+export function answerKeys(item, choice) {
+  const at = item.options.indexOf(choice);
+  if (at < 0 || at > 8) return null;
+  const keys = [String(at + 1)];
+  if (item.askCount > 1 && item.askIndex === item.askCount) keys.push("1");
+  return keys;
 }
 
 /** Returns the text with those frontmatter keys replaced or added. The body is untouched. */

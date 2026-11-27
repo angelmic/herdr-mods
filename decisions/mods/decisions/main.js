@@ -11,7 +11,7 @@
 //          copy is a plain view and leaves notifications and the Dock badge alone
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView, Scrollbar } from "gpui-base";
-import { parse, withMeta, decidedMeta, segments, PENDING, APPROVED, REJECTED } from "./decision-file.js";
+import { parse, withMeta, decidedMeta, segments, answerKeys, PENDING, APPROVED, REJECTED, ASKED } from "./decision-file.js";
 import { strings } from "./strings.js";
 import { bySpace } from "./groups.js";
 import { requesterLabel, placesOf, newlyPending } from "./places.js";
@@ -117,29 +117,59 @@ export default class Decisions extends View {
     return tellRequester(hc, { address: item.requester, label: this.who(item.requester), message }, this.text);
   }
 
+  // Rewrites the file's frontmatter as decided, on the file's machine. Throws when it can't.
+  async record(item, decision, note) {
+    const on = item.on ?? null;
+    const current = await readTextFile(item.path, { on });
+    if (current === null) throw new Error(this.text.fileGone);
+    if (parse(current, item.path)?.status !== PENDING) throw new Error(this.text.alreadyDecided);
+    const next = withMeta(current, decidedMeta(decision, note, new Date()));
+    // writeTextFile only writes on this machine and may refuse a path outside the app's home:
+    // otherwise write through the shell, on the file's machine.
+    const shellWrite = async (why) => {
+      const r = await exec("sh", ["-c", 'printf %s "$1" > "$2"', "decisions", next, item.path], { on });
+      if (r.code !== 0) throw new Error(`${why ?? ""}${why ? "; " : ""}${r.stderr.trim()}`);
+    };
+    if (on) return shellWrite(null);
+    try { await writeTextFile(item.path, next, current); }
+    catch (e) { await shellWrite(String(e)); }
+  }
+
+  // A mirrored AskUserQuestion is answered in the dialog the session is showing: the option's
+  // number key. A rejection, a note, or an option past the ninth closes the dialog and says it in
+  // words instead. The session's PostToolUse hook archives the file once the dialog returns.
+  async answerDialog(item, decision, note) {
+    const keys = decision === REJECTED || note ? null : answerKeys(item, decision);
+    const run = async (args) => {
+      const r = await hc(args);
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
+    };
+    if (keys) await run(["keys", item.requester, ...keys]);
+    else {
+      await run(["keys", item.requester, "esc"]);
+      await run(["send", item.requester, this.text.dialogReply({ title: item.title, rejected: decision === REJECTED, label: this.label(decision), note })]);
+    }
+    return this.text.answeredDialog(this.who(item.requester));
+  }
+
   decide(item, decision, cx) {
     if (this.busy.has(item.key)) return;
+    const asked = item.source === ASKED && Boolean(item.requester);
+    // The dialog shows several questions one after another; its number keys answer the current one.
+    const earlier = asked && this.projects.flatMap((p) => p.items)
+      .find((o) => o.source === ASKED && o.askId === item.askId && o.on === item.on && o.askIndex < item.askIndex && isPending(o));
+    if (earlier) { this.message = this.text.answerInOrder(earlier.title); cx.notify(); return; }
     this.busy.add(item.key);
     const note = (this.notes.get(item.key)?.value() ?? "").trim();
-    const on = item.on ?? null;
     cx.spawn(async (cx) => {
       try {
-        const current = await readTextFile(item.path, { on });
-        if (current === null) throw new Error(this.text.fileGone);
-        if (parse(current, item.path)?.status !== PENDING) throw new Error(this.text.alreadyDecided);
-        const next = withMeta(current, decidedMeta(decision, note, new Date()));
-        // writeTextFile only writes on this machine and may refuse a path outside the app's home:
-        // otherwise write through the shell, on the file's machine.
-        const shellWrite = async (why) => {
-          const r = await exec("sh", ["-c", 'printf %s "$1" > "$2"', "decisions", next, item.path], { on });
-          if (r.code !== 0) throw new Error(`${why ?? ""}${why ? "; " : ""}${r.stderr.trim()}`);
-        };
-        if (on) await shellWrite(null);
-        else {
-          try { await writeTextFile(item.path, next, current); }
-          catch (e) { await shellWrite(String(e)); }
+        if (asked) {
+          this.message = await this.answerDialog(item, decision, note);
+          await this.record(item, decision, note).catch(() => null);
+        } else {
+          await this.record(item, decision, note);
+          this.message = await this.tell(item, decision, note);
         }
-        this.message = await this.tell(item, decision, note);
         this.notes.delete(item.key); this.rejecting.delete(item.key);
       } catch (e) { this.message = this.text.writeFailed(e.message ?? e); }
       finally { this.busy.delete(item.key); this.refresh(cx); cx.notify(); }

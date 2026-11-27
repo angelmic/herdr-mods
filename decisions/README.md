@@ -77,6 +77,34 @@ Then add it to the `Stop` hooks in `~/.claude/settings.json`:
 - It matches phrases, so it also fires on a report such as "you decided A, done". That costs one
   extra reply.
 
+### AskUserQuestion on the panel (Claude Code)
+
+[`hooks/ask-mirror.py`](hooks/ask-mirror.py) puts the questions Claude Code asks with its
+AskUserQuestion dialog on the panel too, so you can answer at the desk or from the phone app. Each
+question becomes a pending file marked `source: askuserquestion`. Clicking an option on the panel
+presses its number key in the session's dialog (and "Submit answers" after the last of several
+questions). A rejection, a note, or an option past the ninth closes the dialog with Esc and sends
+your words instead. An answer given in the terminal or the phone app is recorded in the file, and
+the file moves to `.decisions/done/` either way.
+
+```sh
+cp decisions/hooks/ask-mirror.py ~/.claude/hooks/
+```
+
+Register the same command for three events in `~/.claude/settings.json`:
+
+```json
+"PreToolUse":  [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/ask-mirror.py", "timeout": 10 }] }],
+"PostToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/ask-mirror.py", "timeout": 10 }] }],
+"Stop":        [{ "matcher": "", "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/ask-mirror.py", "timeout": 10 }] }]
+```
+
+- Several questions in one call must be answered in order on the panel; the dialog asks them one
+  after another.
+- A dialog that closes without an answer (cancelled, or denied by another hook) leaves the panel at
+  the next question or when the turn ends.
+- Codex is not covered yet.
+
 ### Options
 
 Set them in the block's `content.props`:

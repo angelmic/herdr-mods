@@ -1,6 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, withMeta, decidedMeta, segments, timestamp, PENDING, DECIDED, REJECTED } from "../mods/decisions/decision-file.js";
+import { parse, withMeta, decidedMeta, segments, timestamp, answerKeys, PENDING, DECIDED, REJECTED } from "../mods/decisions/decision-file.js";
+
+test("a mirrored question is answered with its option's number, and the last of several submits", () => {
+  const asked = (index, count) => parse(`---\ntitle: Q\noptions: ["A", "B", "C"]\nsource: askuserquestion\nask_id: toolu_1\nask_index: ${index}\nask_count: ${count}\n---\n`, "/r/.decisions/q.md");
+  assert.equal(asked(1, 1).source, "askuserquestion");
+  assert.equal(asked(1, 1).askId, "toolu_1");
+  assert.deepEqual(answerKeys(asked(1, 1), "B"), ["2"]);
+  assert.deepEqual(answerKeys(asked(1, 2), "C"), ["3"]);
+  assert.deepEqual(answerKeys(asked(2, 2), "A"), ["1", "1"]);
+  assert.equal(answerKeys(asked(1, 1), "Z"), null);
+});
 
 const FILE = `---
 title: Pick the retry policy
