@@ -280,9 +280,9 @@ export default class Decisions extends View {
             this.message = text.copied;
             cx.notify();
           })))
-        .when(!codex && Boolean(item.requester), (e) => e.child(h_flex().gap(6)
+        .when(Boolean(item.requester), (e) => e.child(h_flex().gap(6)
           .child(this.button(`dec-go-${key}`, text.goToSession, t, false, () => run("agent.focus", { terminal: item.requester })))
-          .when(!pending && !structured, (e) => e.child(this.button(`dec-again-${key}`, text.notifyAgain, t, false, (_e, cx) => this.resend(item, cx))))))));
+          .when(!pending && !codex && !structured, (e) => e.child(this.button(`dec-again-${key}`, text.notifyAgain, t, false, (_e, cx) => this.resend(item, cx))))))));
   }
 
   render() {
