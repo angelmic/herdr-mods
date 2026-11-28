@@ -36,6 +36,20 @@ test("parse reads the frontmatter fields and the body", () => {
   assert.equal(item.body, "## Background\n\nDeliveries fail 2% of the time.");
 });
 
+test("a native choice awaiting server confirmation keeps its pending card and selected label", () => {
+  const item = parse(`---
+source: "codex-structured"
+status: "pending"
+structured_picked: "Beta"
+structured_delivery: "unconfirmed"
+---
+Select an option.`, "/repo/.decisions/codex-structured-card.md");
+
+  assert.equal(item.status, PENDING);
+  assert.equal(item.structuredPicked, "Beta");
+  assert.equal(item.structuredDelivery, "unconfirmed");
+});
+
 test("parse returns null when the text has no frontmatter", () => {
   assert.equal(parse("# Just notes\n", "/repo/.decisions/notes.md"), null);
   assert.equal(parse(null, "/repo/.decisions/missing.md"), null);

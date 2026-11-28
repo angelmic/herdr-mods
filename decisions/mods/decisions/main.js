@@ -1,7 +1,7 @@
 // Decisions waiting for the person, across every project with an open pane.
 // Each decision is one markdown file in <project>/.decisions/<id>.md, written by
 // an agent session. Deciding here rewrites the file's frontmatter (the source of
-// truth) and tells the requesting session with `hc send`. Decisions are grouped by the space
+// truth) and routes it to the requesting session. Decisions are grouped by the space
 // that asked, with a tab per space to show one at a time.
 //
 // Block props, all optional:
@@ -11,12 +11,12 @@
 //          copy is a plain view and leaves notifications and the Dock badge alone
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView, Scrollbar } from "gpui-base";
-import { parse, withMeta, decidedMeta, segments, answerKeys, PENDING, APPROVED, REJECTED, ASKED } from "./decision-file.js";
+import { parse, withMeta, decidedMeta, segments, answerKeys, PENDING, APPROVED, REJECTED, ASKED, CODEX, CODEX_STRUCTURED } from "./decision-file.js";
 import { strings } from "./strings.js";
 import { bySpace } from "./groups.js";
 import { requesterLabel, placesOf, newlyPending } from "./places.js";
 import { Refresher, DIR } from "./refresh.js";
-import { tellRequester } from "./tell.js";
+import { answerCodexQuestion, recordCodex, tellRequester } from "./tell.js";
 import { panes, spaces, machines, focused, props, layout, exec, hc, readTextFile, writeTextFile, watchFolder, theme, settings, notify, setBadge, checking, run } from "herdr";
 
 const REFRESH_MS = 15000;
@@ -166,6 +166,16 @@ export default class Decisions extends View {
         if (asked) {
           this.message = await this.answerDialog(item, decision, note);
           await this.record(item, decision, note).catch(() => null);
+        } else if (item.source === CODEX) {
+          const kind = await recordCodex(exec, item, decision, note);
+          this.message = kind === "details" ? this.text.codexDetailsQueued : this.text.codexQueued;
+        } else if (item.source === CODEX_STRUCTURED) {
+          const status = await answerCodexQuestion(exec, item, decision);
+          this.message = {
+            staged: this.text.codexQuestionStaged(decision),
+            submitted: this.text.codexQuestionSubmitted,
+            unconfirmed: this.text.codexQuestionUnconfirmed,
+          }[status];
         } else {
           await this.record(item, decision, note);
           this.message = await this.tell(item, decision, note);
@@ -233,6 +243,10 @@ export default class Decisions extends View {
     const rejecting = this.rejecting.has(item.key);
     const text = this.text, pending = isPending(item), open = pending !== this.toggled.has(item.key), busy = this.busy.has(item.key);
     const choices = item.options.length ? item.options : [APPROVED];
+    const codex = item.source === CODEX;
+    const structured = item.source === CODEX_STRUCTURED;
+    const unconfirmed = item.structuredDelivery === "unconfirmed";
+    const origin = codex || structured ? text.codexFrom(item.sessionId) : item.requester && text.from(this.who(item.requester));
     return v_flex().w_full().max_w(READING_WIDTH).flex_none().rounded(8).border_1().border_color(pending ? t.blocked : t.border).bg(t.surface)
       .child(h_flex().id(`dec-head-${key}`).w_full().px(10).py(8).gap(8).items_center().cursor_pointer()
         .on_click((_e, cx) => { if (this.toggled.has(item.key)) this.toggled.delete(item.key); else this.toggled.add(item.key); cx.notify(); })
@@ -240,9 +254,15 @@ export default class Decisions extends View {
         .child(div().flex_1().min_w(0).font_semibold().when(!open, (e) => e.truncate()).child(item.title))
         .when(!pending, (e) => e.child(div().flex_none().max_w(120).truncate().text_size(11).text_color(t.muted).child(this.label(item.decision)))))
       .when(open, (e) => e.child(v_flex().w_full().px(10).pb(10).gap(8)
-        .child(div().text_size(11).text_color(t.dim).child([item.project, item.requester && text.from(this.who(item.requester)), item.created].filter(Boolean).join(" · ") || item.id))
+        .child(div().text_size(11).text_color(t.dim).child([item.project, origin, item.created].filter(Boolean).join(" · ") || item.id))
         .children(this.body(item, key, t))
-        .when(pending, (e) => e
+        .when(pending && structured, (e) => e
+          .when(unconfirmed, (e) => e.child(div().text_size(11).text_color(t.muted).child(text.codexQuestionUnconfirmed)))
+          .when(!unconfirmed && Boolean(item.structuredPicked), (e) => e.child(div().text_size(11).text_color(t.muted).child(text.codexQuestionStaged(item.structuredPicked))))
+          .when(!unconfirmed && !item.options.length, (e) => e.child(div().text_size(11).text_color(t.muted).child(text.codexQuestionInTerminal)))
+          .when(!unconfirmed && !item.structuredPicked && item.options.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(6)
+            .children(item.options.map((choice, i) => this.button(`dec-yes-${key}-${i}`, busy ? text.working : choice, t, true, (_e, cx) => this.decide(item, choice, cx)))))))
+        .when(pending && !structured, (e) => e
           .when(this.notes.has(item.key), (e) => e.child(div().id(`dec-note-${key}`).w_full().h(30).px(8).flex().items_center().rounded(7).border_1().border_color(t.border).cursor_text()
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.notes.get(item.key)).h_full().text_size(12).text_color(t.foreground))))
           .when(rejecting, (e) => e.child(h_flex().w_full().gap(6)
@@ -253,9 +273,16 @@ export default class Decisions extends View {
             .child(this.button(`dec-no-${key}`, text.reject, t, false, (_e, cx) => this.startReject(item, cx)))
             .when(!this.notes.has(item.key), (e) => e.child(this.button(`dec-addnote-${key}`, text.addNote, t, false, (_e, cx) => this.addNote(item.key, cx)))))))
         .when(!pending, (e) => e.child(div().text_size(11).text_color(t.muted).child(text.decidedLine(this.label(item.decision), item.note))))
-        .when(Boolean(item.requester), (e) => e.child(h_flex().gap(6)
+        .when(codex && (!pending || item.detailsPending), (e) => e
+          .child(div().text_size(11).text_color(t.muted).child(pending ? text.codexDetailsQueued : text.codexQueued))
+          .child(this.button(`dec-retry-${key}`, text.codexCopyRetry, t, false, (_e, cx) => {
+            cx.write_to_clipboard(text.codexRetryPrompt);
+            this.message = text.copied;
+            cx.notify();
+          })))
+        .when(!codex && Boolean(item.requester), (e) => e.child(h_flex().gap(6)
           .child(this.button(`dec-go-${key}`, text.goToSession, t, false, () => run("agent.focus", { terminal: item.requester })))
-          .when(!pending, (e) => e.child(this.button(`dec-again-${key}`, text.notifyAgain, t, false, (_e, cx) => this.resend(item, cx))))))));
+          .when(!pending && !structured, (e) => e.child(this.button(`dec-again-${key}`, text.notifyAgain, t, false, (_e, cx) => this.resend(item, cx))))))));
   }
 
   render() {

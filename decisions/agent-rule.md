@@ -11,15 +11,55 @@ stopping.
   spending money, publishing, anything hard to undo.
 - You finished a piece of work and need approval for the next step, such as pushing after a commit.
 
-Don't write one when the answer follows from the code, the docs or a sensible default, or when you
-are fully blocked with nothing else to do. Then ask with AskUserQuestion.
+Don't write one when the answer follows from the code, the docs or a sensible default, or when a decision is already pending for this question.
 
-Inside Herdr, the `ask-mirror` hook copies an AskUserQuestion onto the panel: the dialog still shows
+**Codex inside Herdr.** Create the pending file even when the answer blocks all remaining work. While it is pending, continue authorized steps that can proceed under every option. For example, review the draft while awaiting approval of a ticket split. Allocate permanent ticket IDs only after explicit approval. When only dependent steps remain, wait. A request for details keeps the approval open.
+
+**Claude Code.** When fully blocked, use AskUserQuestion. Inside Herdr, the `ask-mirror` hook copies an AskUserQuestion onto the panel: the dialog still shows
 in the terminal (and the phone app), the panel lists the same question, and an answer from either
 side reaches your dialog. You don't write a file for it, and don't avoid AskUserQuestion to get on
 the panel.
 
-## How to write it
+## How Codex opens a card
+
+Inside Herdr, run the installed helper before asking the user. Pass JSON on stdin from the project
+directory. Use a stable `key` for the approval or choice, such as a ticket and proposal version.
+Keep the same key when you retry, repeat the question, or explain its options. Use a new key for a
+revised proposal that needs a new approval.
+
+```sh
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" create <<'JSON'
+{
+  "key": "retry-policy-v1",
+  "question": "Which retry policy should we use for failed webhook deliveries?",
+  "options": ["Exponential backoff (recommended)", "Fixed 30-second interval"],
+  "body": "Start with exponential backoff to limit bursts after an outage. The fixed interval makes retry timing predictable.\n\n[Approval page](https://example.com/retry-policy)"
+}
+JSON
+```
+
+Use the original question as `question`. Put the context, option trade-offs, recommendation and its
+reason, and any approval-page links in the Markdown `body`. Omit `options` for a plain approval.
+The helper prints the card's path and returns that same card on retry, including after you archive it.
+Read the returned card for its current status. When you tell the user a choice is pending, include
+the exact path printed by the helper. If the Stop hook prompts you to fill a gap, use the same
+helper with the question you were about to ask.
+
+The prompt hook brings this session's saved replies into the next turn in the project. When you
+are already waiting for the answer, or need to retry a lost delivery, read from the original
+session using the helper. Add `--wait 30` to wait up to 30 seconds during the current turn.
+
+```sh
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" receive
+```
+
+For `kind: "details"`, explain the options and address the note. Then run
+`decision-file-guard.py ack-details <path> <request>` using the values from that reply. Keep the
+card pending and refer the person back to it for approval. For `kind: "decision"`, re-read the
+card, handle the choice and note once, and archive it in `.decisions/done/`. A repeated report
+for the same card or details request is a retry of the same reply.
+
+## How to write a card by hand
 
 Create `.decisions/<date>-<short-slug>.md` in the project's git root:
 
@@ -52,8 +92,8 @@ What each option changes, costs and risks, and which one you recommend and why.
 
 ## After the user decides
 
-The panel sets `status: decided`, adds `decision`, `note` and `decided_at`, and notifies you with
-`hc send`.
+The panel sets `status: decided` and adds `decision`, `note` and `decided_at`. Claude Code's
+handwritten cards use `hc send`. Codex cards use the session's prompt hook or `receive`.
 
 - The file is the source of truth. When notified, read the file again and act on `decision` and
   `note`. `decision` is the text of the option they clicked, or `approved` or `rejected`.

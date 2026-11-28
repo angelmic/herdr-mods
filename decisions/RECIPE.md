@@ -66,18 +66,25 @@ session.
   reads before that, on a machine reached later too, only set what has been seen. Decisions are tracked by
   machine and path, so a machine that comes back posts nothing again. The Dock badge shows the
   pending count, which keeps an offline machine's last read.
-- Buttons: one per entry in the file's `options`, or "Approve" when there are none; "Reject…"; "+ Note";
-  "Go to session" (`agent.focus` on the requester's full address).
+- Buttons: one per entry in the file's `options`, or "Approve" when there are none, plus "Reject…"
+  and "+ Note". Claude Code cards offer "Go to session" (`agent.focus` on the requester's full
+  address). Codex cards show their originating session ID.
 - "Reject…" swaps the buttons for a focused reason field with "Send rejection" and "Cancel"; Enter submits.
-- Deciding rewrites the frontmatter: `status: decided`, `decision` (the option text, `approved` or
-  `rejected`), `note`, `decided_at`. On this machine it writes with `writeTextFile`, falling back to
+- Deciding records `status: decided`, `decision` (the option text, `approved` or `rejected`), `note`
+  and `decided_at`. A hand-written card on this machine uses `writeTextFile`, falling back to
   `sh -c 'printf %s "$1" > "$2"'` when that refuses; on another machine it writes with that shell
   command on the file's machine. It then runs `hc send <requester> <text>` with the full address (a
   remote session's bare `$HC_TERMINAL_ID` becomes `machine/tN`); a rejection's text carries the
   reason and tells the session not to proceed as proposed. "Told …" and "could not be told" lines
   name the requester the way the card does.
-- A decided card offers "Notify again". It leaves the panel when the session moves the file to
-  `.decisions/done/`.
+- Codex replies are written by `decision-file-guard.py record` on the card's machine. The helper
+  checks the card's original session ID and replaces the file atomically. An explanation request
+  has a request ID and keeps `status: pending`. The originating Codex session receives replies
+  via `UserPromptSubmit` or `receive`. It acknowledges an explanation after handling it and
+  archives final decisions in `.decisions/done/`.
+- A decided hand-written card offers "Notify again". A Codex reply offers "Copy prompt to retry in
+  Codex" so the user can submit the prompt in the original session and read the same saved reply.
+- A card leaves the panel when the session moves it to `.decisions/done/`.
 - "Expand" hides the tab block and gives the panel its room (content centered, 860 px wide at most);
   "Restore" brings it. Pane zoom (`pane.zoom`) is separate.
 - "»" resizes the block to the rail; clicking the rail opens it to 340 px.
@@ -92,8 +99,8 @@ session.
   `decision-file.js` (parsing and rewriting the file), `groups.js` (grouping by space),
   `places.js` (machine prefixes, place keys, requester addresses and labels, where spaces,
   terminals and projects are, merging the machines' reads, which decisions to announce), `refresh.js` (the `Refresher`: reading every machine, with
-  Herdr's I/O passed in; the timer and the folder watch call its `refresh()`), `tell.js` (`hc send`,
-  with `hc` passed in), `strings.js` (English and Traditional Chinese). `mod.json` is
+  Herdr's I/O passed in; the timer and the folder watch call its `refresh()`), `tell.js` (terminal
+  notifications and Codex reply storage), `strings.js` (English and Traditional Chinese). `mod.json` is
   `{ "place": "none" }`.
 - Props: `lang` (`"en"` default, `"zh-TW"`), `block` (the block's id), `roots` (folders on this
   machine to show as they are instead of the open panes' projects; such a copy reads no other
@@ -104,9 +111,8 @@ session.
   (`layout.resize`, `layout.show`, `layout.hide`, `agent.focus`).
 - `gpui-base`: `InputState`, `Input`, `TextView.markdown`, `Scrollbar`. Copying uses
   `cx.write_to_clipboard`.
-- The agents' side is a convention, not code: `agent-rule.md` tells a session when and how to write
-  a decision file. Put it where the agent reads its rules (for Claude Code,
-  `.claude/rules/decisions.md` in a project or `~/.claude/rules/`).
+- The agent rule tells a session when to open and archive its decision file. Put it where the agent
+  reads its rules. Install the Codex helper and the two hooks as described in [README.md](README.md).
 
 ## Watch out
 
@@ -115,9 +121,8 @@ session.
 - Herdr does not hot-reload a mod folder that is a symlink. Keep a real folder in `mods/`.
 - The frontmatter parser reads one `key: value` per line. `options` must be a JSON array on one
   line; multi-line YAML values are not read.
-- The result reaches the session as an `hc send` message, which agents treat as a notice rather
-  than the person's instruction. The file is the source of truth; the rule tells sessions to
-  re-read it.
+- `hc send` addresses terminals. Codex replies use the file on the original machine and the Codex
+  session ID. A reused terminal therefore has no role in delivering a Codex reply.
 - `watchFolder` and `writeTextFile` take no `on` and only work on this machine. A remote project
   is seen on the 15 second refresh, not when its folder changes, and is written through `sh` there.
 - Remote reads need a timeout: `exec` waits 30 s by default. Keep machines independent too; one
@@ -137,8 +142,9 @@ session.
   notification and a Dock badge. On another machine it shows up within 15 seconds.
 - With another machine's core stopped, its cards stay with "Can't reach <machine>, showing the last
   read", the badge keeps its count, and nothing is notified again when it comes back.
-- Clicking an option writes `status: decided` and the choice to the file, and the requester
-  terminal receives the message.
+- Clicking an option writes `status: decided` and the choice to the file. The requester terminal
+  gets the notification for a hand-written card. The originating Codex session reads its saved
+  reply even if both sessions shared the same checkout and the same Herdr terminal at different times.
 - Rejecting with a reason writes `decision: "rejected"` and the reason in `note`, and the message
   carries the reason.
 - A code block's "Copy" puts exactly that block on the clipboard.

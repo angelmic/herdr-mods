@@ -1,0 +1,348 @@
+import asyncio
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+
+spec = importlib.util.spec_from_file_location(
+    "codex_structured", Path(__file__).parents[1] / "hooks" / "codex-structured.py"
+)
+structured = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = structured
+spec.loader.exec_module(structured)
+
+
+def question(question_id, secret=False):
+    return {
+        "id": question_id, "header": "Choice", "question": "Select a test option",
+        "isOther": True, "isSecret": secret,
+        "options": [{"label": "Alpha", "description": "First"}, {"label": "Beta", "description": "Second"}],
+    }
+
+
+def rpc_response(request_id, **choices):
+    return {"id": request_id, "result": {"answers": {key: {"answers": [choice]} for key, choice in choices.items()}}}
+
+
+class CodexStructuredTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.folder = self.root / ".decisions"
+        self.state = structured.Questions("test-terminal", "/test.sock", lambda _: self.root)
+        for session in ("thread-1", "thread-2"):
+            self.state.server({"method": "thread/started", "params": {
+                "thread": {"id": session, "environments": [{"cwd": str(self.root), "environmentId": "local"}]},
+            }})
+
+    def request(self, request_id=0, thread="thread-1", blocking=True, questions=None):
+        event = {"method": structured.QUESTION, "id": request_id, "params": {
+            "threadId": thread, "turnId": "test-turn", "itemId": "test-call", "isBlocking": blocking,
+            "questions": questions if questions is not None else [question("choice")],
+        }}
+        self.state.server(event)
+        return event
+
+    def resolve(self, request_id=0, thread="thread-1"):
+        self.state.server({"method": structured.RESOLVED, "params": {"requestId": request_id, "threadId": thread}})
+
+    def choose(self, path, choice="Beta", thread="thread-1"):
+        return self.state.choose({"path": str(path), "session_id": thread, "choice": choice})
+
+    async def panel_submit(self, path, stdin, choice="Beta"):
+        sent = []
+
+        class WebSocket:
+            request = SimpleNamespace(path=structured.PANEL_PATH)
+
+            async def recv(self):
+                return json.dumps({"path": str(path), "session_id": "thread-1", "choice": choice})
+
+            async def send(self, frame):
+                sent.append(json.loads(frame))
+
+        connected = asyncio.Event()
+        connected.set()
+        await structured.relay(WebSocket(), SimpleNamespace(stdin=stdin), self.state, connected)
+        return sent
+
+    def test_native_answer_closes_only_after_server_resolution_and_replay_cannot_reopen(self):
+        event = self.request()
+        path, = self.folder.glob("*.md")
+        self.assertTrue(self.state.client(rpc_response(0, choice="Alpha")))
+        self.assertTrue(path.exists())
+        self.resolve(thread="thread-2")
+        self.assertTrue(path.exists())
+        with self.assertRaises(ValueError):
+            self.choose(path)
+        self.resolve()
+        self.assertFalse(path.exists())
+        archived = path.parent / "done" / path.name
+        self.assertIn('decision: "Alpha"', archived.read_text())
+        self.state.server(event)
+        self.state.server({**event, "id": 20})
+        self.resolve()
+        self.assertFalse(path.exists())
+
+    def test_panel_choice_is_native_response_and_later_tui_response_is_dropped(self):
+        self.request(blocking=False)
+        path, = self.folder.glob("*.md")
+        with self.assertRaises(ValueError):
+            self.choose(path, thread="thread-2")
+        self.assertEqual(self.choose(path), rpc_response(0, choice="Beta"))
+        self.assertFalse(self.state.client(rpc_response(0, choice="Alpha")))
+        self.assertTrue(path.exists())
+        self.resolve()
+        self.assertIn('decision: "Beta"', (self.folder / "done" / path.name).read_text())
+
+    def test_partial_panel_choices_do_not_override_a_complete_native_response(self):
+        self.request(questions=[question("one"), question("two")])
+        first, second = (card.path for card in self.state.active[0].cards)
+        self.assertIsNone(self.choose(first))
+        self.assertIn('structured_picked: "Beta"', first.read_text())
+        self.assertTrue(self.state.client(rpc_response(0, one="Alpha", two="Beta")))
+        with self.assertRaises(ValueError):
+            self.choose(second)
+        self.resolve()
+        archived = (self.folder / "done" / first.name).read_text()
+        self.assertIn('decision: "Alpha"', archived)
+        self.assertNotIn("structured_picked", archived)
+
+    def test_panel_sends_whole_form_once(self):
+        self.request(questions=[question("one"), question("two")])
+        first, second = (card.path for card in self.state.active[0].cards)
+        self.assertIsNone(self.choose(second))
+        self.assertEqual(self.choose(first, "Alpha"), rpc_response(0, one="Alpha", two="Beta"))
+
+    def test_identical_calls_in_different_threads_and_cancellation(self):
+        self.request()
+        self.request(1, thread="thread-2")
+        first = self.state.active[0].cards[0].path
+        second = self.state.active[1].cards[0].path
+        self.assertNotEqual(first, second)
+        self.assertTrue(self.state.client({"method": "turn/interrupt", "id": 30, "params": {
+            "threadId": "thread-1", "turnId": "test-turn",
+        }}))
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        self.assertFalse(self.state.client(rpc_response(0, choice="Alpha")))
+        self.state.server({"method": "turn/completed", "params": {"threadId": "thread-2", "turn": {"id": "test-turn"}}})
+        for archived in (self.folder / "done").glob("*.md"):
+            self.assertIn('status: "canceled"', archived.read_text())
+            self.assertNotIn("decision:", archived.read_text())
+
+    def test_empty_native_reply_closes_without_a_decision(self):
+        self.request()
+        path, = self.folder.glob("*.md")
+        self.assertTrue(self.state.client(rpc_response(0)))
+        self.resolve()
+        self.assertIn('status: "canceled"', (self.folder / "done" / path.name).read_text())
+
+    def test_any_secret_question_suppresses_the_entire_form(self):
+        self.request(questions=[question("normal"), question("secret", secret=True)])
+        self.assertFalse(self.folder.exists())
+        self.assertTrue(self.state.client(rpc_response(0, secret="secret content")))
+        self.resolve()
+        self.assertFalse(self.folder.exists())
+
+    def test_native_free_text_never_goes_into_a_panel_file(self):
+        self.request(questions=[{**question("choice"), "options": None}])
+        path, = self.folder.glob("*.md")
+        self.assertIn("options: []", path.read_text())
+        self.assertTrue(self.state.client(rpc_response(0, choice="sensitive value")))
+        self.resolve()
+        archive = (self.folder / "done" / path.name).read_text()
+        self.assertIn('status: "decided"', archive)
+        self.assertNotIn("sensitive value", archive)
+        self.assertNotIn("decision:", archive)
+
+    def test_panel_relay_writes_native_rpc_without_ordinary_prompt(self):
+        self.request()
+        path, = self.folder.glob("*.md")
+        frames = []
+
+        class Stdin:
+            def is_closing(self):
+                return False
+
+            def write(self, frame):
+                frames.append(json.loads(frame))
+
+            async def drain(self):
+                pass
+
+        sent = asyncio.run(self.panel_submit(path, Stdin()))
+        self.assertEqual(frames, [rpc_response(0, choice="Beta")])
+        self.assertEqual(sent, [{"status": "submitted"}])
+
+    def test_panel_retry_after_zero_byte_failure_preserves_other_staged_choices(self):
+        self.request(questions=[question("one"), question("two")])
+        first, second = (card.path for card in self.state.active[0].cards)
+        writes = []
+
+        class Stdin:
+            failure_mode = ""
+
+            def is_closing(self):
+                return self.failure_mode == "closed"
+
+            def write(self, frame):
+                if self.failure_mode == "write":
+                    raise BrokenPipeError("test pipe failed before accepting bytes")
+                writes.append(os.write(receiver.stdin.fileno(), frame))
+
+            async def drain(self):
+                pass
+
+        receive = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"]
+        with subprocess.Popen(receive, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as receiver:
+            stdin = Stdin()
+            self.assertEqual(asyncio.run(self.panel_submit(first, stdin, "Alpha")), [{"status": "staged"}])
+            for mode, message in (("closed", "The answer was not sent. Try again."),
+                                  ("write", "test pipe failed before accepting bytes")):
+                stdin.failure_mode = mode
+                self.assertEqual(asyncio.run(self.panel_submit(second, stdin)), [{"error": message}])
+            bytes_before_retry = sum(writes)
+            self.assertEqual(bytes_before_retry, 0)
+            self.assertIn('structured_picked: "Alpha"', first.read_text())
+            self.assertNotIn("structured_picked", second.read_text())
+            self.assertEqual(list((self.folder / "done").glob("*.md")), [])
+
+            stdin.failure_mode = ""
+            self.assertEqual(asyncio.run(self.panel_submit(second, stdin)), [{"status": "submitted"}])
+            output, _ = receiver.communicate(timeout=5)
+            self.assertEqual(receiver.returncode, 0)
+        frames = [json.loads(line) for line in output.splitlines()]
+        self.assertEqual(writes, [len(output)])
+        self.assertEqual(frames, [rpc_response(0, one="Alpha", two="Beta")])
+        self.assertTrue(first.exists())
+        self.assertTrue(second.exists())
+        self.resolve()
+        for path, choice in ((first, "Alpha"), (second, "Beta")):
+            self.assertFalse(path.exists())
+            self.assertIn(f'decision: "{choice}"', (self.folder / "done" / path.name).read_text())
+        print(f"Native retry pipe: bytes_before_retry={bytes_before_retry}, frames_received={len(frames)}")
+
+    def test_panel_does_not_resend_when_write_outcome_is_unknown(self):
+        self.request(questions=[question("one"), question("two")])
+        first, second = (card.path for card in self.state.active[0].cards)
+        self.assertIsNone(self.choose(first, "Alpha"))
+        frames = []
+        test = self
+
+        class Stdin:
+            def is_closing(self):
+                return False
+
+            def write(self, frame):
+                frames.append(json.loads(frame))
+
+            async def drain(self):
+                await asyncio.sleep(0)
+                test.assertFalse(test.state.client(rpc_response(0, one="Beta", two="Alpha")))
+                raise ConnectionResetError("test lost the delivery receipt")
+
+        stdin = Stdin()
+        self.assertEqual(asyncio.run(self.panel_submit(second, stdin)), [{"status": "unconfirmed"}])
+        for path, choice in ((first, "Alpha"), (second, "Beta")):
+            self.assertIn('status: "pending"', path.read_text())
+            self.assertIn('structured_delivery: "unconfirmed"', path.read_text())
+            self.assertIn(f'structured_picked: "{choice}"', path.read_text())
+        self.resolve(thread="thread-2")
+        self.resolve(request_id=1)
+        [duplicate] = asyncio.run(self.panel_submit(second, stdin))
+        self.assertIn("error", duplicate)
+        self.assertTrue(second.exists())
+        self.assertEqual(frames, [rpc_response(0, one="Alpha", two="Beta")])
+        self.resolve()
+        for path, choice in ((first, "Alpha"), (second, "Beta")):
+            self.assertFalse(path.exists())
+            archived = (self.folder / "done" / path.name).read_text()
+            self.assertIn(f'decision: "{choice}"', archived)
+            self.assertNotIn("structured_delivery", archived)
+
+    def test_tui_relay_forwards_the_native_answer_and_cancellation(self):
+        self.request()
+        self.request(1, thread="thread-2")
+        answered = self.state.active[0].cards[0].path
+        canceled = self.state.active[1].cards[0].path
+        answer = rpc_response(0, choice="Alpha")
+        interrupt = {"id": 30, "method": "turn/interrupt", "params": {"threadId": "thread-2", "turnId": "test-turn"}}
+        resolved = {"method": structured.RESOLVED, "params": {"requestId": 0, "threadId": "thread-1"}}
+        frames = []
+        events = []
+        test = self
+
+        async def exercise():
+            connected = asyncio.Event()
+            output = asyncio.StreamReader()
+
+            class Stdin:
+                def write(self, frame):
+                    frames.append(json.loads(frame))
+
+                async def drain(self):
+                    pass
+
+            stdin = Stdin()
+
+            class Tui:
+                request = SimpleNamespace(path="/")
+
+                async def __aiter__(self):
+                    yield json.dumps(answer)
+                    [duplicate] = await test.panel_submit(answered, stdin)
+                    test.assertIn("error", duplicate)
+                    test.assertTrue(answered.exists())
+                    output.feed_data((json.dumps(resolved) + "\n").encode())
+                    yield json.dumps(interrupt)
+                    output.feed_eof()
+                    await asyncio.Future()
+
+                async def send(self, frame):
+                    events.append(json.loads(frame))
+
+            child = SimpleNamespace(stdin=stdin, stdout=output)
+            await asyncio.wait_for(structured.relay(Tui(), child, self.state, connected), timeout=3)
+
+        asyncio.run(exercise())
+        self.assertEqual(frames, [answer, interrupt])
+        self.assertEqual(events, [resolved])
+        self.assertIn('decision: "Alpha"', (self.folder / "done" / answered.name).read_text())
+        self.assertIn('status: "canceled"', (self.folder / "done" / canceled.name).read_text())
+
+    def test_disconnect_without_resolution_keeps_an_unconfirmed_answer_pending(self):
+        self.request()
+        path, = self.folder.glob("*.md")
+        self.assertTrue(self.state.client(rpc_response(0, choice="Alpha")))
+
+        class Tui:
+            request = SimpleNamespace(path="/")
+
+            async def __aiter__(self):
+                for frame in ():
+                    yield frame
+
+        async def disconnect():
+            output = asyncio.StreamReader()
+            output.feed_eof()
+            child = SimpleNamespace(stdout=output)
+            await structured.relay(Tui(), child, self.state, asyncio.Event())
+
+        asyncio.run(disconnect())
+        self.assertIn('status: "pending"', path.read_text())
+        self.assertIn('structured_delivery: "unconfirmed"', path.read_text())
+        self.resolve()
+        self.assertFalse(path.exists())
+        self.assertIn('decision: "Alpha"', (self.folder / "done" / path.name).read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

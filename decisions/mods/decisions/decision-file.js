@@ -33,6 +33,7 @@ export function parse(text, path) {
     if (at > 0) meta[line.slice(0, at).trim()] = line.slice(at + 1).trim();
   }
   const id = path.split("/").pop().replace(/\.md$/, "");
+  const detailsRequest = unquote(meta.details_request ?? "");
   return {
     path,
     id,
@@ -45,6 +46,12 @@ export function parse(text, path) {
     note: unquote(meta.note ?? ""),
     // Set by hooks/ask-mirror.py on a copy of a question the session is showing (AskUserQuestion).
     source: unquote(meta.source ?? ""),
+    sessionId: unquote(meta.session_id ?? ""),
+    structuredSocket: unquote(meta.structured_socket ?? ""),
+    structuredPicked: unquote(meta.structured_picked ?? ""),
+    structuredDelivery: unquote(meta.structured_delivery ?? ""),
+    detailsRequest,
+    detailsPending: Boolean(detailsRequest) && detailsRequest !== unquote(meta.details_ack ?? ""),
     askId: unquote(meta.ask_id ?? ""),
     askIndex: Number(unquote(meta.ask_index ?? "")) || 0,
     askCount: Number(unquote(meta.ask_count ?? "")) || 0,
@@ -53,6 +60,8 @@ export function parse(text, path) {
 }
 
 export const ASKED = "askuserquestion";
+export const CODEX = "codex";
+export const CODEX_STRUCTURED = "codex-structured";
 
 /**
  * The keys that answer a mirrored AskUserQuestion dialog with option `choice`: its number, and on

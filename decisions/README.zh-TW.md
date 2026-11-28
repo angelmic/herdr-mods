@@ -26,12 +26,12 @@ session                         面板                           你
   │（status: pending）───────────▶│ 顯示卡片、跳通知 ────────────▶│
   │                               │◀──────────────── 按下選擇    │
   │                               │ 改寫 frontmatter             │
-  │◀─── hc send <requester> ──────│（status: decided）           │
+  │◀─── 收到回覆 ────────────────│（status: decided）           │
   │ 重新讀檔、執行，               │                              │
   │ 把檔案移到 .decisions/done/ ──▶ 卡片消失                      │
 ```
 
-檔案內容是唯一依據；送給 session 的訊息只是提醒它去讀檔。
+以檔案內容為準。Claude Code 手寫卡會通知終端，Codex 依 session ID 讀取回覆。
 
 ## 設定
 
@@ -45,8 +45,89 @@ session                         面板                           你
 
 3. 讓 agent 知道這個約定：把 [`agent-rule.zh-TW.md`](agent-rule.zh-TW.md) 複製到 agent 讀規則的位置。
    Claude Code 是專案裡的 `.claude/rules/decisions.md`，或對所有專案生效的 `~/.claude/rules/`。
+   Codex 請把決策規則加入專案既有的 `AGENTS.md`。
 4. 不想把待決策檔 commit 進去的話，在 `.gitignore` 加上 `.decisions/`。
-5. 選用，Claude Code 適用：安裝下面的防呆 hook，agent 忘記約定時會被提醒。
+5. Codex 請安裝下方的決策卡工具與 hooks。Claude Code 可選裝防呆 hook。
+
+### Codex 純文字決策
+
+Codex 請你批准或選方案前，先用工具開卡。卡片保留原題、選項按鈕與用來判斷的 Markdown 說明，
+包括批准頁連結。同一個 session 用同一個 key 重試時會沿用原卡，保留已記錄的答案。
+
+```sh
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/hooks"
+cp decisions/hooks/decision-file-guard.py "${CODEX_HOME:-$HOME/.codex}/hooks/"
+```
+
+把下面的項目加進 `${CODEX_HOME:-$HOME/.codex}/hooks.json` 的 `hooks.Stop` 與
+`hooks.UserPromptSubmit` 陣列。若尚未設定就建立所需的陣列，並保留原有的 hooks。
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py\" --codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py\" --codex-inbox",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+在 Codex 開啟 `/hooks` 並信任這兩個指令。遠端專案需要在遠端機器安裝工具與 hooks。
+面板會在卡片所在機器使用該機器的 `CODEX_HOME`（預設為 `$HOME/.codex`）寫入回覆。
+[Agent 規則](agent-rule.zh-TW.md) 有開卡範例。
+開卡時會使用 Codex 設定的 `CODEX_THREAD_ID` 和 Herdr 設定的 `HC_TERMINAL_ID`。
+
+最後一則回覆出現常見的中英文決策句型時，Stop hook 會找同一個 Codex session 的待決卡。
+原終端可以用原題匹配。換終端後，回覆要引用卡片的確切路徑。找不到卡片時，hook 會提醒 Codex 補卡一次，
+接著讓補寫後的回覆正常結束。
+
+面板把選項、駁回原因或備註寫回卡片。Codex 的提示 hook 依 `session_id` 讀取自己的卡片。
+同一個 session 換終端續作仍可收到原回覆。兩個 Codex session 即使在同一個 repo，先後用了同一個 Herdr
+終端，也各自只會收到自己的回覆。
+
+Codex 若正在等候工具讀取，可在同一輪收到回覆。閒置時會在專案內收到下一則提示時讀取。
+要重試，按卡片上的「複製 Codex 重試提示」，再送到卡片所列的原 session。原答案會保留到該 session 處理完並歸檔。
+重試會讀到同一筆回覆。選「詳細解釋問題與選項」會要求說明，原批准仍待決。
+
+### Codex 原生提問
+
+從 Herdr 終端使用選用的啟動器，需要 Codex CLI 0.172.0、Python 3.10 以上及 `websockets` 套件（14 以上）。
+每台要使用的機器都要將工具放在純文字決策工具旁。
+
+```sh
+cp decisions/hooks/codex-structured.py "${CODEX_HOME:-$HOME/.codex}/hooks/"
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/codex-structured.py" launch
+```
+
+Codex TUI 的參數放在 `launch --` 後面，例如 `launch -- resume SESSION_ID`。
+在 Codex 切到 Plan 模式即可使用 `request_user_input`。若要在 Default 模式開啟實驗性的原生提問，
+請在 `--` 前加上 `--server-arg=--enable --server-arg=default_mode_request_user_input`。
+啟動器透過私有 Unix socket，將原生 TUI 連到本次啟動的 Codex app-server。
+
+面板與 TUI 的預設選項會送到同一份表單，以最先轉交給 Codex 的完整答覆為準。
+表單有多張卡片時，面板會等每張都選好才送出。若送出前就失敗，可以重選最後一項。
+送達未確認時，卡片會等原提問結清或 Codex 結束回合。
+自由輸入與取消請回 TUI 操作。含有秘密欄位的表單留在 Codex，決策檔也不保存原生表單的自由輸入內容。
+Desktop 使用的另一種 `request_user_input_async` 訊息格式不經過這個啟動器。
 
 ### Claude Code 的防呆 hook
 
@@ -88,7 +169,7 @@ cp decisions/hooks/ask-mirror.py ~/.claude/hooks/
 
 - 同一次呼叫裡有好幾題時，在面板上要依序回答，因為對話框是一題接一題問的。
 - 對話框沒回答就關掉時（取消，或被別的 hook 擋下），對應的卡片會在下一次提問或該回合結束時從面板移除。
-- 還不支援 Codex。
+- 此對話框同步適用於 Claude Code。Codex 純文字提問使用上方的開卡工具。
 
 ### 選項
 
@@ -127,7 +208,8 @@ make report-webhooks SINCE=7d
 |---|---|---|
 | `title` | session | 一句話講清楚要決定什麼。 |
 | `status` | 兩邊 | `pending`，你按下後變成 `decided`。 |
-| `requester` | session | session 的 `$HC_TERMINAL_ID`，結果會送到這裡。 |
+| `requester` | session | 原始 `$HC_TERMINAL_ID`，Claude Code 用這個地址收回覆。 |
+| `session_id` | Codex | 能收到這張卡回覆的 Codex session。 |
 | `created` | session | 顯示在卡片上。 |
 | `options` | session | 寫在同一行的 JSON 陣列。只需要核准或駁回時省略。 |
 | `decision` | 面板 | 你按的選項文字，或 `approved`、`rejected`。 |
@@ -140,7 +222,7 @@ make report-webhooks SINCE=7d
 
 - 其他機器（`hc machine add`）上的 pane 透過 herdr-core 讀取。這些資料夾無法監看，
   所以決策要等每 15 秒一次的重新整理才會出現，不會即時顯示。
-- 通知 session 用的是 `hc send`，agent 會把它當成通知而不是你的指令。約定檔要求 agent 重新讀決策檔並照做，但沒有強制機制。防呆 hook 只管另一個方向：agent 問了卻沒寫決策檔。
+- 約定檔要求 agent 在採取動作前重新讀決策檔。閒置的 Codex session 要收到下一則提示才會讀取已儲存的回覆。
 - Dock 數字是所有 mod 共用的，最後設定的那個生效。
 - 放大是把版面裡 id 為 `main` 的區塊隱藏；版面沒有這個區塊就不能放大。
 

@@ -8,12 +8,47 @@
 - 有多個可行方向，選哪個是他的判斷（範圍、取捨、花錢、對外發布、不可逆的操作）。
 - 你做完一段工作，需要他核准才能進下一步（例如 commit 後要不要 push、要不要上傳報告）。
 
-不用寫的情況：答案可以從程式碼、文件或合理預設得到；或是你完全卡住、沒有其他事可做（這時用 AskUserQuestion 問）。
+不用寫的情況：答案可以從程式碼、文件或合理預設得到；或同一題已有待決策檔。
 
-AskUserQuestion 在 Herdr 裡會由 `ask-mirror` hook 自動同步到面板：選擇題照常在終端（和手機）跳出，
+**Herdr 裡的 Codex** 即使只剩需要批准的步驟，也要先建立待決策檔。等待期間，繼續做已獲授權、在各選項下都能進行的工作。例如拆票等待批准時可核對草稿，分配永久子票 ID 則須等到明確批准。只剩相依步驟時就等待。使用者要求詳細解釋時，原批准題維持待決。
+
+**Claude Code** 完全卡住時使用 AskUserQuestion。AskUserQuestion 在 Herdr 裡會由 `ask-mirror` hook 自動同步到面板：選擇題照常在終端（和手機）跳出，
 面板也列出同一題，他在哪一邊回答都會回到你的對話框，不必另外寫決策檔，也不要因此避開 AskUserQuestion。
 
-## 怎麼寫
+## Codex 怎麼開卡
+
+在 Herdr 裡提問前，先從專案目錄執行已安裝的工具，從 stdin 傳入 JSON。每道批准題或選擇題使用固定的
+`key`，例如票號加方案版本。重試、重問或補充選項說明時沿用原本的 key。方案修訂後需要重新批准時，才用新 key。
+
+```sh
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" create <<'JSON'
+{
+  "key": "retry-policy-v1",
+  "question": "Webhook 傳送失敗時要採用哪一種重試策略？",
+  "options": ["指數退避（建議）", "固定每 30 秒重試"],
+  "body": "建議採用指數退避，避免服務恢復時大量請求同時重送。固定間隔的重試時間比較好預估。\n\n[批准頁](https://example.com/retry-policy)"
+}
+JSON
+```
+
+`question` 保留原題，Markdown `body` 寫清楚背景、選項取捨、建議理由與批准頁連結。
+只需核准或駁回時可省略 `options`。工具會印出卡片路徑，重試時會傳回同一張卡，已歸檔的也一樣。
+讀回卡片確認目前狀態。告知使用者有待決事項時，附上工具印出的完整路徑。若 Stop hook 提醒漏卡，
+用同一個工具補上剛才要問的原題。
+
+提示 hook 會在專案的下一輪帶入屬於這個 session 的回覆。正在等待答案或需要重試時，在原 session 執行下列指令。
+加上 `--wait 30` 可在這一輪最多等候 30 秒。
+
+```sh
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" receive
+```
+
+`kind: "details"` 表示使用者要求說明。解釋選項及回應備註後，用回覆裡的值執行
+`decision-file-guard.py ack-details <path> <request>`，保留原卡待決，再請使用者回到原卡批准。
+收到 `kind: "decision"` 時，重讀卡片、處理選項與備註一次，再移到 `.decisions/done/`。
+重複收到同一張卡的最終答案或同一個說明請求時，視為同一筆回覆的重試。
+
+## 手寫決策檔
 
 在專案的 git 根目錄建立 `.decisions/<日期>-<簡短英文代號>.md`：
 
@@ -43,7 +78,8 @@ options: ["A：做法一", "B：做法二"]
 
 ## 收到結果之後
 
-他決定後，面板會把檔案改成 `status: decided`，加上 `decision`、`note`、`decided_at`，並用 `hc send` 通知你。
+他決定後，面板會把檔案改成 `status: decided`，加上 `decision`、`note`、`decided_at`。
+Claude Code 的手寫卡透過 `hc send` 通知，Codex 決策卡由提示 hook 或 `receive` 讀取。
 
 - 以檔案內容為準：收到通知後重新讀決策檔，照 `decision` 和 `note` 執行。
   `decision` 是他按的選項文字，或 `approved`、`rejected`。

@@ -34,6 +34,15 @@ const en = {
   noRequester: "Recorded. The file names no requester, so no session was told.",
   notifyFailed: (terminal, why) => `Recorded, but ${terminal} could not be told: ${why}`,
   notified: (terminal) => `Told ${terminal} again.`,
+  codexFrom: (session) => `Codex session ${session || "unknown"}`,
+  codexQueued: "Saved for the original Codex session to read on its next prompt.",
+  codexDetailsQueued: "Details requested. The approval stays open.",
+  codexCopyRetry: "Copy prompt to retry in Codex",
+  codexRetryPrompt: "Check the Decisions panel for replies to this Codex session.",
+  codexQuestionStaged: (choice) => `Selected: ${choice}. Waiting for Codex to close the form.`,
+  codexQuestionSubmitted: "Waiting for Codex to confirm the answer.",
+  codexQuestionUnconfirmed: "Waiting for Codex to confirm the answer.",
+  codexQuestionInTerminal: "Answer this form in Codex.",
   sessionMessage: ({ title, rejected, label, note, path, dir }) => {
     const outcome = rejected
       ? `was rejected${note ? `. Reason: ${note}` : ""}. Do not proceed as proposed; adjust to the reason, and write a new decision file if you need another decision`
@@ -80,6 +89,15 @@ const zhTW = {
   noRequester: "已記錄（決策檔沒有 requester，未通知 session）",
   notifyFailed: (terminal, why) => `已記錄，但通知 ${terminal} 失敗：${why}`,
   notified: (terminal) => `已再次通知 ${terminal}`,
+  codexFrom: (session) => `Codex session ${session || "不明"}`,
+  codexQueued: "已儲存，原 Codex session 會在下一則提示時讀取。",
+  codexDetailsQueued: "已要求詳細解釋，原批准仍待決。",
+  codexCopyRetry: "複製 Codex 重試提示",
+  codexRetryPrompt: "請檢查決策面板是否有屬於這個 Codex session 的回覆。",
+  codexQuestionStaged: (choice) => `已選擇「${choice}」，等 Codex 結束表單。`,
+  codexQuestionSubmitted: "等待原 Codex 確認答案。",
+  codexQuestionUnconfirmed: "等待 Codex 確認答案。",
+  codexQuestionInTerminal: "請回 Codex 填寫這份表單。",
   sessionMessage: ({ title, rejected, label, note, path, dir }) => {
     const outcome = rejected
       ? `已駁回${note ? `。原因：${note}` : ""}。請不要照原提案進行，依駁回原因調整後續做法；需要再次決策就開新的決策檔`

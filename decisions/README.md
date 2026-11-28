@@ -27,12 +27,13 @@ session                         panel                          you
   │ (status: pending) ───────────▶│ shows the card, notifies ───▶│
   │                               │◀──────────── clicks a choice │
   │                               │ rewrites the frontmatter     │
-  │◀─── hc send <requester> ──────│ (status: decided)            │
+  │◀─── receives the reply ──────│ (status: decided)            │
   │ re-reads the file, acts,      │                              │
   │ moves it to .decisions/done/ ─▶ card disappears              │
 ```
 
-The file is the source of truth. The message to the session is only a nudge to read it.
+The file is the source of truth. Claude Code hand-written cards send a notice to the terminal.
+Codex reads the reply by session ID.
 
 ## Setup
 
@@ -48,9 +49,102 @@ The file is the source of truth. The message to the session is only a nudge to r
 3. Tell your agents about it: copy [`agent-rule.md`](agent-rule.md) to where your agent reads its
    rules. For Claude Code that is `.claude/rules/decisions.md` in a project, or `~/.claude/rules/`
    for every project.
+   For Codex, include the decision rule in the project’s existing `AGENTS.md`.
 4. Keep pending files out of git: add `.decisions/` to `.gitignore`, unless you want the record.
-5. Optional, for Claude Code: install the guard described below, so an agent that forgets the rule
-   is reminded.
+5. Install the [Codex card helper and hooks](#plain-text-decisions-in-codex) for Codex, or
+   optionally install the [Claude Code guard](#guard-for-claude-code).
+
+### Plain-text decisions in Codex
+
+Codex runs the helper before asking for approval or a choice. The card has the original question,
+option buttons, and the Markdown context you need to decide, including links to any approval pages.
+A rebuild of the same card uses the same session and key and keeps any answer already recorded.
+
+```sh
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/hooks"
+cp decisions/hooks/decision-file-guard.py "${CODEX_HOME:-$HOME/.codex}/hooks/"
+```
+
+In `${CODEX_HOME:-$HOME/.codex}/hooks.json`, append these entries to `hooks.Stop` and
+`hooks.UserPromptSubmit`. Keep your existing hooks and create the arrays if needed.
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py\" --codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py\" --codex-inbox",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Open `/hooks` in Codex and trust both commands. For remote projects, install the helper and hooks
+on the remote machine. The panel uses the card's machine and that machine's `CODEX_HOME` (default
+`$HOME/.codex`) to record a reply. The [agent rule](agent-rule.md#how-codex-opens-a-card) shows
+how to create a card. Creation uses
+`CODEX_THREAD_ID` and `HC_TERMINAL_ID`, set by Codex and Herdr respectively.
+
+When a final reply asks for a decision, the Stop hook looks for the pending card in the same
+Codex session. It matches the original question in the original terminal, or the exact card path
+even after that session moves to another terminal. The hook uses common English and Traditional
+Chinese decision phrases. If it recognizes a missing card, it asks Codex to create one and lets
+the follow-up reply end the turn.
+
+The panel saves the choice, rejection reason, or note on the card. The prompt hook reads only
+cards whose `session_id` matches the current Codex session. A resumed session can receive its
+answer from another terminal. Two Codex sessions in the same checkout each receive their own
+answers, even if they used the same Herdr terminal at different times.
+
+When the session is already waiting in the helper, it can receive the answer during that turn.
+An idle Codex session receives it on its next prompt in the project. To retry, use **Copy prompt
+to retry in Codex** on the card and submit it in the session ID shown there. The answer stays on
+the card until that session handles and archives it. Retrying reads the same reply. Selecting
+**Explain the question and options** or **詳細解釋問題與選項** requests an explanation and keeps
+the original approval pending.
+
+### Native Codex questions
+
+Use the optional launcher from a Herdr terminal with Codex CLI 0.172.0, Python 3.10 or later, and the
+`websockets` package (14 or later). Copy the helper alongside the plain-text helper on each
+machine that will run it.
+
+```sh
+cp decisions/hooks/codex-structured.py "${CODEX_HOME:-$HOME/.codex}/hooks/"
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/codex-structured.py" launch
+```
+
+Put Codex TUI arguments after `launch --`, for example `launch -- resume SESSION_ID`.
+Switch to Plan mode in Codex to use `request_user_input`. To opt into the experimental native
+question in Default mode, pass `--server-arg=--enable --server-arg=default_mode_request_user_input`
+before the `--`. The launcher connects the stock TUI to its own Codex app-server over a private
+Unix socket.
+
+For preset choices the panel and the TUI answer the same form. The first whole-form reply
+forwarded to Codex wins. If there are multiple cards, panel choices are held until all have a
+selection. A failure before sending lets you retry the last choice. While delivery is unconfirmed,
+the card waits for the original request to resolve or for Codex to end the turn.
+Answer free-text forms or cancel in the TUI. A form containing a secret field stays in Codex,
+and native free-text replies are excluded from the decision files. The desktop's separate
+`request_user_input_async` message format is outside this launcher.
 
 ### Guard for Claude Code
 
@@ -103,7 +197,8 @@ Register the same command for three events in `~/.claude/settings.json`:
   after another.
 - A dialog that closes without an answer (cancelled, or denied by another hook) leaves the panel at
   the next question or when the turn ends.
-- Codex is not covered yet.
+- This dialog integration applies to Claude Code. Use the [Codex card helper](#plain-text-decisions-in-codex)
+  for Codex plain-text questions.
 
 ### Options
 
@@ -142,7 +237,8 @@ make report-webhooks SINCE=7d
 |---|---|---|
 | `title` | session | One line that says what is being decided. |
 | `status` | both | `pending`, then `decided` once you click. |
-| `requester` | session | The session's `$HC_TERMINAL_ID`; the result is sent there. |
+| `requester` | session | The original `$HC_TERMINAL_ID`. Claude Code replies use this address. |
+| `session_id` | Codex | The Codex session that can receive this card's reply. |
 | `created` | session | Shown on the card. |
 | `options` | session | A JSON array on one line. Omit it for a plain approve or reject. |
 | `decision` | panel | The option you clicked, or `approved` / `rejected`. |
@@ -156,9 +252,8 @@ files, and point `roots` at them to try the panel without a real session.
 
 - Panes on other machines (`hc machine add`) are read through herdr-core. Their folders can't be
   watched, so their decisions show up on the 15 s refresh instead of at once.
-- The session is told with `hc send`, which agents treat as a notice. The rule file tells them to
-  re-read the decision file and act on it; nothing enforces that. The guard only covers the other
-  direction, an agent that asks without writing a file.
+- The rule file tells agents to re-read the decision file before acting. A Codex session that
+  is idle needs its next prompt to read the saved reply.
 - The Dock badge is shared by all mods; the last one to set it wins.
 - Expanding hides the layout block with the id `main`. A layout without one cannot expand.
 

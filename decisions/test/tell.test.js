@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { tellRequester } from "../mods/decisions/tell.js";
+import { answerCodexQuestion, recordCodex, tellRequester } from "../mods/decisions/tell.js";
 import { strings } from "../mods/decisions/strings.js";
 
 const text = strings("en");
@@ -40,4 +40,45 @@ test("hc failing to run names the session by its label and keeps the error", asy
   assert.ok(line.includes("machine m5 is unreachable"), line);
   assert.ok(!line.includes("m5/t3"), line);
   assert.equal(calls[0][1], "m5/t3");
+});
+
+test("Codex records the reply on the file's machine with session identity instead of a terminal", async () => {
+  const item = { on: "m5", path: "/same repo/.decisions/codex-card.md", requester: "m5/t3", sessionId: "session-1", detailsRequest: "" };
+  const calls = [];
+  const exec = async (...args) => {
+    calls.push(args);
+    return { code: 0, stdout: "decision\n", stderr: "" };
+  };
+  const note = "Keep this exact.\n$(echo literal)";
+
+  assert.equal(await recordCodex(exec, item, "rejected", note), "decision");
+  const [[program, argv, options]] = calls;
+  assert.equal(program, "sh");
+  assert.deepEqual(JSON.parse(argv.at(-1)), {
+    path: item.path, session_id: "session-1", decision: "rejected", note, details_request: "",
+  });
+  assert.deepEqual(options, { on: "m5", cwd: "/same repo/.decisions" });
+  assert.ok(!JSON.stringify(calls).includes("m5/t3"));
+});
+
+test("a structured choice goes to the app-server bridge on the card's machine", async () => {
+  const item = {
+    on: "m5", path: "/same repo/.decisions/question.md", requester: "m5/t3",
+    sessionId: "session-1", structuredSocket: "/tmp/herdr-codex-example/codex.sock",
+  };
+  let call;
+  const exec = async (...args) => {
+    call = args;
+    return { code: 0, stdout: "submitted\n", stderr: "" };
+  };
+  const choice = "Use `literal` $(text)";
+
+  assert.equal(await answerCodexQuestion(exec, item, choice), "submitted");
+  assert.equal(call[0], "sh");
+  assert.match(call[1][1], /codex-structured\.py" answer "\$1"/);
+  assert.deepEqual(JSON.parse(call[1].at(-1)), {
+    endpoint: item.structuredSocket, path: item.path, session_id: "session-1", choice,
+  });
+  assert.deepEqual(call[2], { on: "m5", cwd: "/same repo/.decisions" });
+  assert.ok(!JSON.stringify(call).includes(item.requester));
 });
