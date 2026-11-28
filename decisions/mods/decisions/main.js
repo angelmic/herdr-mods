@@ -11,7 +11,7 @@
 //          copy is a plain view and leaves notifications and the Dock badge alone
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView, Scrollbar } from "gpui-base";
-import { parse, withMeta, decidedMeta, segments, answerKeys, PENDING, APPROVED, REJECTED, ASKED, CODEX, CODEX_STRUCTURED } from "./decision-file.js";
+import { parse, withMeta, decidedMeta, segments, answerKeys, PENDING, DECIDED, APPROVED, REJECTED, ASKED, CODEX, CODEX_STRUCTURED } from "./decision-file.js";
 import { strings } from "./strings.js";
 import { bySpace } from "./groups.js";
 import { requesterLabel, placesOf, newlyPending } from "./places.js";
@@ -30,6 +30,8 @@ const isPending = (item) => item.status === PENDING;
 const canRetryWake = (item) => ["saved", "failed"].includes(item.wakeState?.wake);
 
 export default class Decisions extends View {
+  failedNotifications = new Set();
+
   init(_props, cx) {
     this.projects = []; this.warnings = []; this.known = false; this.announced = new Set(); this.watching = new Set();
     this.text = strings(props()?.lang); this.fixedRoots = Array.isArray(props()?.roots) ? props().roots : null;
@@ -115,7 +117,10 @@ export default class Decisions extends View {
   async tell(item, decision, note) {
     if (!item.requester) return this.text.noRequester;
     const message = this.text.sessionMessage({ title: item.title, rejected: decision === REJECTED, label: this.label(decision), note, path: item.path, dir: DIR });
-    return tellRequester(hc, { address: item.requester, label: this.who(item.requester), message }, this.text);
+    const failure = await tellRequester(hc, { address: item.requester, label: this.who(item.requester), message }, this.text);
+    if (failure) this.failedNotifications.add(item.key);
+    else this.failedNotifications.delete(item.key);
+    return failure;
   }
 
   // Rewrites the file's frontmatter as decided, on the file's machine. Throws when it can't.
@@ -210,6 +215,7 @@ export default class Decisions extends View {
     return v_flex().px(10).pb(8).gap(6)
       .child(div().text_size(11).text_color(t.muted).child(isPending(item) ? text.codexDetailsQueued : text.codexQueued))
       .child(div().text_size(11).text_color(t.muted).child(text.codexWake[item.wakeState?.wake] ?? text.codexWake.unknown))
+      .when(!isPending(item) && item.wakeState?.wake === "confirmed", (e) => e.child(div().text_size(11).text_color(t.muted).child(text.codexArchiveHint)))
       .when(canRetryWake(item), (e) => e.child(h_flex().child(
         this.button(`dec-retry-wake-${key}`, busy ? text.working : text.codexRetryWake, t, false, (_e, cx) => this.retryWake(item, cx))
       )));
@@ -263,6 +269,25 @@ export default class Decisions extends View {
     });
   }
 
+  cardStatus(item, hasCodexReply) {
+    const status = this.text.cardStatus;
+    const pending = isPending(item);
+    if (hasCodexReply) {
+      const labels = pending ? status.details : status.wake;
+      const wake = item.wakeState?.wake;
+      return Object.hasOwn(labels, wake) ? labels[wake] : labels.unknown;
+    }
+    if (item.source === CODEX_STRUCTURED) {
+      if (item.status === "canceled") return status.canceled;
+      if (item.status === DECIDED) return status.wake.confirmed;
+      if (!pending) return status.wake.unknown;
+      if (item.structuredDelivery === "unconfirmed") return status.wake.unknown;
+      if (item.structuredPicked) return status.selected;
+    }
+    if (!pending && this.failedNotifications.has(item.key)) return status.wake.failed;
+    return pending ? status.pending : status.wake.saved;
+  }
+
   card(item, key, t) {
     const rejecting = this.rejecting.has(item.key);
     const text = this.text, pending = isPending(item), open = pending !== this.toggled.has(item.key), busy = this.busy.has(item.key);
@@ -273,11 +298,14 @@ export default class Decisions extends View {
     const unconfirmed = item.structuredDelivery === "unconfirmed";
     const origin = codex || structured ? text.codexFrom(item.sessionId) : item.requester && text.from(this.who(item.requester));
     return v_flex().w_full().max_w(READING_WIDTH).flex_none().rounded(8).border_1().border_color(pending ? t.blocked : t.border).bg(t.surface)
-      .child(h_flex().id(`dec-head-${key}`).w_full().px(10).py(8).gap(8).items_center().cursor_pointer()
+      .child(v_flex().id(`dec-head-${key}`).w_full().px(10).py(8).gap(4).cursor_pointer()
         .on_click((_e, cx) => { if (this.toggled.has(item.key)) this.toggled.delete(item.key); else this.toggled.add(item.key); cx.notify(); })
-        .child(div().w(8).h(8).flex_none().rounded(4).bg(pending ? t.blocked : t.done))
-        .child(div().flex_1().min_w(0).font_semibold().when(!open, (e) => e.truncate()).child(item.title))
-        .when(!pending, (e) => e.child(div().flex_none().max_w(120).truncate().text_size(11).text_color(t.muted).child(this.label(item.decision)))))
+        .child(div().w_full().min_w(0).font_semibold().when(!open, (e) => e.truncate()).child(item.title))
+        .child(h_flex().w_full().flex_wrap().items_center().gap(6)
+          .child(div().min_w(0).max_w_full().px(6).py(2).rounded(4).text_size(12).font_semibold()
+            .bg(t.solid).text_color(t.solid_foreground).child(this.cardStatus(item, hasCodexReply)))
+          .when(!pending && Boolean(item.decision), (e) => e.child(
+            div().min_w(0).max_w(120).truncate().text_size(11).text_color(t.muted).child(this.label(item.decision))))))
       .when(hasCodexReply, (e) => e.child(this.codexReply(item, key, t, busy)))
       .when(open, (e) => e.child(v_flex().w_full().px(10).pb(10).gap(8)
         .child(div().text_size(11).text_color(t.dim).child([item.project, origin, item.created].filter(Boolean).join(" · ") || item.id))

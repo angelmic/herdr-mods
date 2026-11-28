@@ -1,6 +1,7 @@
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { parse } from "../mods/decisions/decision-file.js";
 import { strings } from "../mods/decisions/strings.js";
 
 const fixture = Symbol.for("decisions.panel.test");
@@ -41,6 +42,7 @@ function uiElement() {
         if (key === "when" && args[0]) args[1](builder);
         if (key === "id") node.elementId = args[0];
         if (key === "on_click") node.click = args[0];
+        if (["bg", "text_color", "w_full", "flex_wrap", "truncate"].includes(key)) node[key] = args.length ? args[0] : true;
         return builder;
       };
     },
@@ -53,10 +55,75 @@ function flat(node) {
   return [node, ...node.nodes.flatMap(flat)];
 }
 
+const element = (tree, id) => flat(tree).find((node) => node.elementId === id);
+
 const runtime = {};
 globalThis[fixture] = runtime;
 const { default: Decisions } = await import("../mods/decisions/main.js");
 hook.deregister();
+
+const statuses = [
+  ["", "", null, "Pending", "待決策"],
+  ["", "status: decided\ndecision: approved\n", null, "Decision saved", "決定已儲存"],
+  ["askuserquestion", "status: decided\ndecision: approved\n", null, "Decision saved", "決定已儲存"],
+  ["codex", "", "failed", "Pending", "待決策"],
+  ["codex-structured", "", null, "Pending", "待決策"],
+  ["codex-structured", "structured_picked: First option\n", null, "Answer selected", "已選擇答案"],
+  ["codex-structured", "structured_picked: First option\nstructured_delivery: unconfirmed\n", null,
+    "Awaiting receipt", "送達待確認"],
+  ["codex-structured", "status: decided\n", null, "Delivered", "已送達"],
+  ["codex-structured", "status: unexpected\n", null, "Awaiting receipt", "送達待確認"],
+  ["codex-structured", "status: canceled\n", null, "Canceled", "已取消"],
+  ["codex", "status: decided\n", "saved", "Decision saved", "決定已儲存"],
+  ["codex", "status: decided\n", "failed", "Notification failed", "通知失敗"],
+  ["codex", "status: decided\n", "unknown", "Awaiting receipt", "送達待確認"],
+  ["codex", "status: decided\n", null, "Awaiting receipt", "送達待確認"],
+  ["codex", "status: decided\n", "confirmed", "Delivered", "已送達"],
+  ["codex", "details_request: details-1\n", "saved", "Details requested", "已請求說明"],
+  ["codex", "details_request: details-1\n", "failed", "Details notification failed", "說明請求通知失敗"],
+  ["codex", "details_request: details-1\n", "unknown", "Details receipt pending", "說明請求送達待確認"],
+  ["codex", "details_request: details-1\n", "confirmed", "Details request delivered", "說明請求已送達"],
+  ["codex", "details_request: details-1\ndetails_ack: details-1\n", "confirmed", "Pending", "待決策"],
+];
+
+for (const [language, labelIndex] of [["en", 3], ["zh-TW", 4]]) {
+  test(`each card header shows its ${language} status with the body open and closed`, () => {
+    Object.assign(runtime, { div: uiElement, h_flex: uiElement, v_flex: uiElement });
+    const panel = new Decisions();
+    panel.text = strings(language);
+    panel.toggled = new Set();
+    panel.busy = new Set();
+    panel.notes = new Map();
+    panel.rejecting = new Set();
+    const theme = { solid: "#ffffff", solid_foreground: "#111111" };
+    const title = "A long decision title that needs all of the available width";
+    const body = "Review the full decision here.";
+    for (const status of statuses) {
+      const [source, fields, wake] = status;
+      const item = parse(`---\ntitle: ${title}\nsource: ${source}\n${fields}---\n${body}`, "/repo/.decisions/card.md");
+      item.key = item.id;
+      if (wake) item.wakeState = { wake };
+      panel.toggled.clear();
+      let open = item.status === "pending";
+      for (let count = 0; count < 2; count += 1) {
+        const card = panel.card(item, item.id, theme);
+        const header = element(card, "dec-head-card");
+        const [heading, statusRow] = header.nodes;
+        assert.deepEqual(heading.nodes, [title]);
+        assert.equal(heading.w_full, true);
+        assert.equal(Object.hasOwn(heading, "truncate"), !open);
+        assert.equal(statusRow.flex_wrap, true);
+        const [tag] = statusRow.nodes;
+        assert.deepEqual(tag.nodes, [status[labelIndex]], `${source} ${fields} ${wake}`);
+        assert.equal(tag.bg, theme.solid);
+        assert.equal(tag.text_color, theme.solid_foreground);
+        assert.equal(flat(card).includes(body), open);
+        header.click({}, { notify() {} });
+        open = !open;
+      }
+    }
+  });
+}
 
 for (const [on, language, details] of [[null, "en", false], ["worker", "zh-TW", true]]) {
   test(`the ordinary panel retries a saved reply on ${on ?? "the local machine"}`, async () => {
@@ -88,7 +155,7 @@ for (const [on, language, details] of [[null, "en", false], ["worker", "zh-TW", 
       exec: async (command, args, options) => {
         if (command === "git") return ok("/repo\n");
         if (command === "true") return ok();
-        if (command === "find") return options.on === on ? ok(path) : { code: 1, stderr: "No such file or directory" };
+        if (command === "find") return options.on === on ? ok(contents ? path : "") : { code: 1, stderr: "No such file or directory" };
         const action = args[3];
         assert.equal(command, "sh");
         assert.equal(options.on, on);
@@ -145,6 +212,33 @@ for (const [on, language, details] of [[null, "en", false], ["worker", "zh-TW", 
     restarted.refresh(cx);
     await settle();
     assert.ok(flat(restarted.render()).includes(text.codexWake.confirmed));
+    assert.equal(flat(restarted.render()).includes(text.codexArchiveHint), !details);
     assert.equal(button(restarted, text.codexRetryWake), undefined);
+
+    if (details) {
+      contents = card("pending", `details_request: ${request}\ndetails_ack: ${request}\n`);
+      restarted.refresh(cx);
+      await settle();
+      assert.ok(button(restarted, selected));
+      assert.equal(flat(restarted.render()).includes(text.codexDetailsQueued), false);
+    } else {
+      contents = null;
+      restarted.refresh(cx);
+      await settle();
+      assert.equal(flat(restarted.render()).includes("Approve the change?"), false);
+    }
   });
 }
+
+test("a handwritten notification failure belongs to its card and clears on retry", async () => {
+  const panel = new Decisions();
+  panel.text = strings("en");
+  const item = { key: "first", title: "Deploy?", path: "/repo/.decisions/a.md", requester: "t1", status: "decided" };
+  Object.assign(runtime, { panes: () => [], spaces: () => [], hc: async () => ({ code: 1, stderr: "offline" }) });
+  await panel.tell(item, "approved", "");
+  assert.equal(panel.cardStatus(item, false), "Notification failed");
+  assert.equal(panel.cardStatus({ ...item, key: "second" }, false), "Decision saved");
+  runtime.hc = async () => ({ code: 0 });
+  await panel.tell(item, "approved", "");
+  assert.equal(panel.cardStatus(item, false), "Decision saved");
+});

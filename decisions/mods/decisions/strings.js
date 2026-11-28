@@ -23,6 +23,23 @@ const en = {
   notifyAgain: "Notify again",
   copy: "Copy",
   copied: "Copied",
+  cardStatus: {
+    pending: "Pending",
+    selected: "Answer selected",
+    canceled: "Canceled",
+    wake: {
+      saved: "Decision saved",
+      failed: "Notification failed",
+      unknown: "Awaiting receipt",
+      confirmed: "Delivered",
+    },
+    details: {
+      saved: "Details requested",
+      failed: "Details notification failed",
+      unknown: "Details receipt pending",
+      confirmed: "Details request delivered",
+    },
+  },
   decidedLine: (label, note) => `Decided: ${label}${note ? ` (${note})` : ""}. Waiting for the session to archive it.`,
   toastTitle: (project) => `Needs your decision · ${project}`,
   readFailed: (why) => `Could not read decisions: ${why}`,
@@ -36,6 +53,7 @@ const en = {
   notified: (terminal) => `Told ${terminal} again.`,
   codexFrom: (session) => `Codex session ${session || "unknown"}`,
   codexQueued: "Decision saved.",
+  codexArchiveHint: "You can collapse this card. The session archives it after handling the decision.",
   codexDetailsQueued: "Details request saved. Approval is still pending.",
   codexWake: {
     saved: "Ready to notify the original Codex session.",
@@ -86,6 +104,23 @@ const zhTW = {
   notifyAgain: "再通知一次",
   copy: "複製",
   copied: "已複製",
+  cardStatus: {
+    pending: "待決策",
+    selected: "已選擇答案",
+    canceled: "已取消",
+    wake: {
+      saved: "決定已儲存",
+      failed: "通知失敗",
+      unknown: "送達待確認",
+      confirmed: "已送達",
+    },
+    details: {
+      saved: "已請求說明",
+      failed: "說明請求通知失敗",
+      unknown: "說明請求送達待確認",
+      confirmed: "說明請求已送達",
+    },
+  },
   decidedLine: (label, note) => `已決定：${label}${note ? `（${note}）` : ""}，等 session 處理後歸檔`,
   toastTitle: (project) => `需要你決策 · ${project}`,
   readFailed: (why) => `讀取失敗：${why}`,
@@ -99,6 +134,7 @@ const zhTW = {
   notified: (terminal) => `已再次通知 ${terminal}`,
   codexFrom: (session) => `Codex session ${session || "不明"}`,
   codexQueued: "決定已儲存。",
+  codexArchiveHint: "可以收合這張卡。原 session 處理完決定後會自動歸檔。",
   codexDetailsQueued: "詳細解釋請求已儲存，原批准仍待決。",
   codexWake: {
     saved: "可通知原 Codex session。",
