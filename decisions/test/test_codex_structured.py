@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -30,6 +31,32 @@ def rpc_response(request_id, **choices):
     return {"id": request_id, "result": {"answers": {key: {"answers": [choice]} for key, choice in choices.items()}}}
 
 
+class CodexLauncherArgsTests(unittest.TestCase):
+    def test_launch_consumes_the_codexr_and_superme_prefix(self):
+        codex_args = ["-m", "test-model", "-c", "key=value", "Test prompt"]
+        for prefix in ([], ["--no-daemon"], ["--no-daemon", "--no-daemon"]):
+            with self.subTest(prefix=prefix):
+                argv = ["codex-structured.py", "launch", "--server-arg=--enable", "--", *prefix, *codex_args]
+                with patch.object(sys, "argv", argv), patch.object(structured, "launch", return_value=17) as launch:
+                    self.assertEqual(structured.main(), 17)
+                launch.assert_awaited_once_with(codex_args, ["--enable"])
+
+    def test_launch_preserves_no_daemon_in_other_argument_positions(self):
+        for codex_args in (
+            ["--", "--no-daemon"],
+            ["A prompt mentioning --no-daemon"],
+            ["Test prompt", "--no-daemon"],
+            ["resume", "SESSION_ID", "--no-daemon"],
+            ["-c", "--no-daemon"],
+            ["--no-daemon=false"],
+        ):
+            with self.subTest(codex_args=codex_args):
+                argv = ["codex-structured.py", "launch", "--", "--no-daemon", *codex_args]
+                with patch.object(sys, "argv", argv), patch.object(structured, "launch", return_value=0) as launch:
+                    self.assertEqual(structured.main(), 0)
+                launch.assert_awaited_once_with(codex_args, [])
+
+
 class CodexStructuredTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -37,6 +64,7 @@ class CodexStructuredTests(unittest.TestCase):
         self.root = Path(directory.name)
         self.folder = self.root / ".decisions"
         self.state = structured.Questions("test-terminal", "/test.sock", lambda _: self.root)
+        self.owner = structured.WakeOwner(self.root / "codex.sock")
         for session in ("thread-1", "thread-2"):
             self.state.server({"method": "thread/started", "params": {
                 "thread": {"id": session, "environments": [{"cwd": str(self.root), "environmentId": "local"}]},
@@ -70,8 +98,75 @@ class CodexStructuredTests(unittest.TestCase):
 
         connected = asyncio.Event()
         connected.set()
-        await structured.relay(WebSocket(), SimpleNamespace(stdin=stdin), self.state, connected)
+        await structured.relay(WebSocket(), SimpleNamespace(stdin=stdin), self.state, connected, self.owner)
         return sent
+
+    def test_standalone_wake_uses_the_connected_tuis_thread_and_inert_queue_input(self):
+        session = "019b0000-0000-7000-8000-000000000001"
+        other_session = "019b0000-0000-7000-8000-000000000002"
+        wake_id = "019b0000-0000-7000-8000-000000000003"
+        thread = {"id": session, "cwd": str(self.root), "status": {"type": "idle"}}
+        owner = self.owner
+        with patch.object(structured, "git_root", return_value=self.root):
+            owner.server({"id": 99, "result": {"thread": thread}})
+            self.assertFalse(owner.registration.exists())
+            owner.client({"id": 99, "method": "thread/resume"})
+            owner.server({"id": 99, "result": {"thread": thread}})
+            self.assertEqual(json.loads(owner.registration.read_text()),
+                             {"session_id": session, "project": str(self.root)})
+
+        async def simulate(target, *, switch=False, wake_input=structured.WAKE_INPUT):
+            incoming = iter([
+                {"id": "read", "method": "thread/read", "params": {"threadId": target}},
+                {"id": "queue", "method": "thread/queue/add", "params": {
+                    "threadId": target, "clientUserMessageId": wake_id, "input": wake_input,
+                }},
+            ])
+            forwarded, responses = [], []
+
+            class Panel:
+                request = SimpleNamespace(path=structured.WAKE_PATH)
+
+                async def recv(self):
+                    return json.dumps(next(incoming))
+
+                async def send(self, response):
+                    responses.append(json.loads(response))
+                    if switch:
+                        owner.clear()
+
+            class AppServerInput:
+                def write(self, frame):
+                    request = json.loads(frame)
+                    forwarded.append(request)
+                    result = {"thread": thread} if request["method"] == "thread/read" else {
+                        "queuedSubmission": {"id": "entry", "clientUserMessageId": wake_id},
+                    }
+                    self_response = {"id": request["id"], "result": result}
+                    if owner.server(self_response):
+                        raise AssertionError("An internal RPC response reached the TUI")
+
+                async def drain(self):
+                    pass
+
+            connected = asyncio.Event()
+            connected.set()
+            await structured.relay(Panel(), SimpleNamespace(stdin=AppServerInput()), self.state, connected, owner)
+            return forwarded, responses
+
+        self.assertEqual(asyncio.run(simulate(other_session)), ([], []))
+        sent, replies = asyncio.run(simulate(session, wake_input=[{"type": "text", "text": "private"}]))
+        self.assertEqual([rpc["method"] for rpc in sent], ["thread/read"])
+        self.assertEqual([reply["id"] for reply in replies], ["read"])
+        sent, replies = asyncio.run(simulate(session))
+        self.assertEqual([reply["id"] for reply in replies], ["read", "queue"])
+        self.assertEqual(sent[-1]["params"], {
+            "threadId": session, "clientUserMessageId": wake_id, "input": structured.WAKE_INPUT,
+        })
+        sent, replies = asyncio.run(simulate(session, switch=True))
+        self.assertEqual([rpc["method"] for rpc in sent], ["thread/read"])
+        self.assertEqual([reply["id"] for reply in replies], ["read"])
+        self.assertFalse(owner.registration.exists())
 
     def test_native_answer_closes_only_after_server_resolution_and_replay_cannot_reopen(self):
         event = self.request()
@@ -310,7 +405,7 @@ class CodexStructuredTests(unittest.TestCase):
                     events.append(json.loads(frame))
 
             child = SimpleNamespace(stdin=stdin, stdout=output)
-            await asyncio.wait_for(structured.relay(Tui(), child, self.state, connected), timeout=3)
+            await asyncio.wait_for(structured.relay(Tui(), child, self.state, connected, self.owner), timeout=3)
 
         asyncio.run(exercise())
         self.assertEqual(frames, [answer, interrupt])
@@ -334,7 +429,7 @@ class CodexStructuredTests(unittest.TestCase):
             output = asyncio.StreamReader()
             output.feed_eof()
             child = SimpleNamespace(stdout=output)
-            await structured.relay(Tui(), child, self.state, asyncio.Event())
+            await structured.relay(Tui(), child, self.state, asyncio.Event(), self.owner)
 
         asyncio.run(disconnect())
         self.assertIn('status: "pending"', path.read_text())

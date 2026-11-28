@@ -115,11 +115,21 @@ answer from another terminal. Two Codex sessions in the same checkout each recei
 answers, even if they used the same Herdr terminal at different times.
 
 When the session is already waiting in the helper, it can receive the answer during that turn.
-An idle Codex session receives it on its next prompt in the project. To retry, use **Copy prompt
-to retry in Codex** on the card and submit it in the session ID shown there. The answer stays on
-the card until that session handles and archives it. Retrying reads the same reply. Selecting
-**Explain the question and options** or **詳細解釋問題與選項** requests an explanation and keeps
-the original approval pending.
+The panel also tries to wake an idle session through the managed Codex app-server daemon or the
+[optional launcher](#native-codex-questions). Both use the Codex 0.172.0 app-server queue and
+Python's `websockets` package (14 or later) on the card's machine. The helper verifies the full
+thread ID and working directory over a private Unix socket. For an older card without a stored
+working directory, it verifies that the thread's directory belongs to the card's Git checkout.
+The queue input contains a fixed inbox marker. The panel confirms receipt when the original
+session's prompt hook reads the saved reply.
+
+The panel shows whether the reply was saved and whether its original session received it.
+**Retry Codex notification** sends the saved reply's notification after a definite failure or
+when a legacy card has no prior attempt. If the panel is waiting for confirmation, a later
+receipt updates the card when the panel refreshes. **Copy prompt to check for replies in Codex**
+gives you a prompt to submit in the session shown on the card.
+The reply stays on the card until its session handles it. Selecting **Explain the question
+and options** or **詳細解釋問題與選項** requests an explanation and keeps the approval pending.
 
 ### Native Codex questions
 
@@ -133,6 +143,10 @@ python3 "${CODEX_HOME:-$HOME/.codex}/hooks/codex-structured.py" launch
 ```
 
 Put Codex TUI arguments after `launch --`, for example `launch -- resume SESSION_ID`.
+The launcher consumes leading `--no-daemon` arguments from shell wrappers because it starts its
+own app-server.
+The same launcher supports ordinary decision cards in its standalone Codex session. To use it
+with a preexisting card, resume the original full session ID in the card's checkout.
 Switch to Plan mode in Codex to use `request_user_input`. To opt into the experimental native
 question in Default mode, pass `--server-arg=--enable --server-arg=default_mode_request_user_input`
 before the `--`. The launcher connects the stock TUI to its own Codex app-server over a private
@@ -252,8 +266,9 @@ files, and point `roots` at them to try the panel without a real session.
 
 - Panes on other machines (`hc machine add`) are read through herdr-core. Their folders can't be
   watched, so their decisions show up on the 15 s refresh instead of at once.
-- The rule file tells agents to re-read the decision file before acting. A Codex session that
-  is idle needs its next prompt to read the saved reply.
+- Automatic wake requires a loaded thread in the managed daemon or a session connected through
+  the optional launcher. A session started with an embedded app-server can read its saved reply
+  on its next prompt. Herdr's terminal send condition checks idle status alone.
 - The Dock badge is shared by all mods; the last one to set it wins.
 - Expanding hides the layout block with the id `main`. A layout without one cannot expand.
 

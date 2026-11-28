@@ -55,12 +55,16 @@ class CodexDecisionsTest(unittest.TestCase):
             })], cwd=self.repo, capture_output=True, text=True,
         )
 
-    def receive(self, session, terminal="t99"):
-        result = self.run_command("receive", {}, CODEX_THREAD_ID=session, HC_TERMINAL_ID=terminal)
+    def receive(self, session, terminal="t99", *, work=False):
+        result = subprocess.run(
+            [sys.executable, str(HOOK), "receive", *(["--work"] if work else [])],
+            capture_output=True, text=True, cwd=self.repo,
+            env={**self.env, "CODEX_THREAD_ID": session, "HC_TERMINAL_ID": terminal},
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
-    def prompt(self, session, shell_session="", terminal="t99"):
+    def prompt(self, session, shell_session="", terminal="t99", *, work=False):
         result = self.run_command("--codex-inbox", {
             "hook_event_name": "UserPromptSubmit", "session_id": session, "cwd": str(self.repo),
         }, CODEX_THREAD_ID=shell_session, HC_TERMINAL_ID=terminal)
@@ -70,7 +74,18 @@ class CodexDecisionsTest(unittest.TestCase):
             return []
         context = json.loads(result.stdout)["hookSpecificOutput"]
         self.assertEqual(context["hookEventName"], "UserPromptSubmit")
-        return json.loads(context["additionalContext"].split("\n", 1)[1])
+        replies = json.loads(context["additionalContext"].split("\n", 1)[1])
+        if not work:
+            for reply in replies:
+                reply.pop("work", None)
+        return replies
+
+    def work_command(self, action, reply, session="session-1"):
+        return subprocess.run(
+            [sys.executable, str(HOOK), action, reply["path"], reply["work"]["key"]],
+            capture_output=True, text=True, cwd=self.repo,
+            env={**self.env, "CODEX_THREAD_ID": session},
+        )
 
     def test_preserves_question_options_context_and_approval_link_at_the_git_root(self):
         subdir = self.repo / "nested"
@@ -148,6 +163,7 @@ class CodexDecisionsTest(unittest.TestCase):
         self.assertEqual(self.receive("session-1"), self.prompt("session-1"))
         self.assertEqual(card.read_bytes(), saved)
 
+        [work_reply] = self.receive("session-1", work=True)
         done = card.parent / "done"
         done.mkdir()
         archived = card.rename(done / card.name)
@@ -155,6 +171,9 @@ class CodexDecisionsTest(unittest.TestCase):
         self.assertEqual(self.receive("session-1"), [])
         self.assertFalse(card.exists())
         self.assertEqual(archived.read_bytes(), saved)
+        result = self.work_command("claim-work", work_reply)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["status"], "archived")
 
     def test_receive_waits_for_a_reply_on_the_active_turn(self):
         card = self.create()
@@ -170,7 +189,7 @@ class CodexDecisionsTest(unittest.TestCase):
         card = self.create()
         explanation = CHOICES[-1]
         self.assertEqual(self.record(card, "session-1", explanation, "Compare risks").stdout.strip(), "details")
-        [request] = self.prompt("session-1")
+        [request] = self.prompt("session-1", work=True)
         self.assertEqual(request["kind"], "details")
         self.assertEqual(request["note"], "Compare risks")
         self.assertIn('status: "pending"', card.read_text())
@@ -179,6 +198,10 @@ class CodexDecisionsTest(unittest.TestCase):
         self.assertEqual(self.prompt("session-2"), [])
         self.assertEqual(self.record(card, "session-1", explanation, "Compare risks").returncode, 0)
         self.assertEqual(self.receive("session-1"), [request])
+        self.assertEqual(self.receive("session-1", work=True), [request])
+        self.assertNotIn("work", request)
+        pending = {**request, "work": {"key": "0" * 64}}
+        self.assertNotEqual(self.work_command("claim-work", pending).returncode, 0)
 
         ack = [sys.executable, str(HOOK), "ack-details", str(card), request["request"]]
         self.assertNotEqual(subprocess.run(ack, cwd=self.repo, capture_output=True,
@@ -202,21 +225,23 @@ class CodexDecisionsTest(unittest.TestCase):
         allocations = self.repo / "allocated-ids.jsonl"
         plan = self.repo / "split-plan.json"
         plan.write_text(json.dumps({"B-prime": "baseline", "C": "B-prime"}))
-        done = self.folder / "done"
-        done.mkdir()
-
         def assigned():
             return [json.loads(row) for row in allocations.read_text().splitlines()] if allocations.exists() else []
 
-        def apply_reply(reply):
+        def apply_reply(reply, expected_status, session="session-1"):
             card = Path(reply["path"])
             _, header, _ = card.read_text().split("---\n", 2)
             frontmatter = dict(line.split(": ", 1) for line in header.splitlines())
             self.assertEqual(json.loads(frontmatter["status"]), "decided")
             self.assertEqual(json.loads(frontmatter["decision"]), reply["decision"])
             self.assertEqual(json.loads(frontmatter["note"]), reply["note"])
+            claimed = self.work_command("claim-work", reply, session)
+            self.assertEqual(claimed.returncode, 0, claimed.stderr)
+            self.assertEqual(json.loads(claimed.stdout)["status"], expected_status)
+            if expected_status != "start":
+                return
             previous = assigned()
-            if reply["decision"] == CHOICES[0] and card.name not in {row["card"] for row in previous}:
+            if reply["decision"] == CHOICES[0]:
                 sequence = len(previous) + 1
                 with allocations.open("a") as ledger:
                     ledger.write(json.dumps({"card": card.name, "ids": [f"TEST-B-{sequence}", f"TEST-C-{sequence}"]}) + "\n")
@@ -251,19 +276,18 @@ class CodexDecisionsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
 
         record_approval()
-        [reply] = self.prompt("session-1", terminal="t12")
-        self.assertEqual(reply, {"path": str(approved), "kind": "decision",
-                                 "decision": CHOICES[0], "note": "Proceed with the split"})
+        [reply] = self.prompt("session-1", terminal="t12", work=True)
+        self.assertEqual(reply["note"], "Proceed with the split")
         self.assertEqual(self.prompt("session-2"), [])
-        apply_reply(reply)
+        apply_reply(reply, "start")
         counts["after_approval"] = len(assigned())
 
         record_approval()
-        [redelivery] = self.receive("session-1")
-        self.assertEqual(redelivery, reply)
-        apply_reply(redelivery)
+        [redelivery] = self.receive("session-1", work=True)
+        self.assertEqual(redelivery["work"]["key"], reply["work"]["key"])
+        apply_reply(redelivery, "claimed")
         counts["after_approval_redelivery"] = len(assigned())
-        approved.rename(done / approved.name)
+        self.assertEqual(self.work_command("complete-work", redelivery).returncode, 0)
         record_approval()
         self.assertEqual(self.receive("session-1"), [])
         counts["after_archive_and_resend"] = len(assigned())
@@ -271,13 +295,12 @@ class CodexDecisionsTest(unittest.TestCase):
         result = self.record(rejected, "session-2", "rejected", "Keep the original ticket")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.receive("session-1"), [])
-        [reply] = self.receive("session-2")
-        self.assertEqual(reply, {"path": str(rejected), "kind": "decision",
-                                 "decision": "rejected", "note": "Keep the original ticket"})
+        [reply] = self.receive("session-2", work=True)
+        self.assertEqual((reply["decision"], reply["note"]), ("rejected", "Keep the original ticket"))
         rows_before_rejection = len(assigned())
-        apply_reply(reply)
+        apply_reply(reply, "start", session="session-2")
         counts["rejection_allocations"] = len(assigned()) - rows_before_rejection
-        rejected.rename(done / rejected.name)
+        self.assertEqual(self.work_command("complete-work", reply, "session-2").returncode, 0)
         self.assertEqual(self.prompt("session-2"), [])
 
         self.assertEqual(counts, {"pending_after_independent_review": 0, "after_details": 0,
@@ -285,6 +308,48 @@ class CodexDecisionsTest(unittest.TestCase):
                                   "after_archive_and_resend": 1, "rejection_allocations": 0})
         self.assertEqual(assigned(), [{"card": approved.name, "ids": ["TEST-B-1", "TEST-C-1"]}])
         print("Ticket split allocation counts:", json.dumps(counts))
+
+    def test_work_commands_verify_owner_card_and_exact_final_reply(self):
+        card = self.create()
+        other = self.create({**self.input, "key": "different-card"})
+        for path in (card, other):
+            self.assertEqual(self.record(path, "session-1", CHOICES[0], "same note").returncode, 0)
+        replies = {reply["path"]: reply for reply in self.receive("session-1", work=True)}
+        first, second = replies[str(card)], replies[str(other)]
+        self.assertNotEqual(first["work"]["key"], second["work"]["key"])
+        for command in ("claim-work", "complete-work"):
+            self.assertNotEqual(self.work_command(command, first, "session-2").returncode, 0)
+            self.assertNotEqual(self.work_command(command, {**first, "path": str(other)}).returncode, 0)
+        self.assertNotEqual(self.work_command("complete-work", first).returncode, 0)
+        self.assertEqual(json.loads(self.work_command("claim-work", first).stdout)["status"], "start")
+
+        original = card.read_text()
+        changes = (
+            ('note: "same note"', 'note: "edited note"'),
+            (f'decision: "{CHOICES[0]}"', f'decision: "{CHOICES[1]}"'),
+        )
+        for before, after in changes:
+            with self.subTest(after=after):
+                changed = original.replace(before, after)
+                self.assertNotEqual(original, changed)
+                card.write_text(changed)
+                self.assertNotEqual(self.work_command("claim-work", first).returncode, 0)
+                modified = next(reply for reply in self.receive("session-1", work=True)
+                                if reply["path"] == str(card))
+                self.assertEqual(modified["work"]["status"], "blocked")
+                self.assertEqual(json.loads(self.work_command("claim-work", modified).stdout)["status"], "blocked")
+                self.assertNotEqual(self.work_command("complete-work", modified).returncode, 0)
+        card.write_text(original)
+        closed = self.work_command("complete-work", first)
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        archived = json.loads(closed.stdout)["path"]
+        for command in ("claim-work", "complete-work"):
+            for path in (str(card), archived):
+                replay = self.work_command(command, {**first, "path": path})
+                self.assertEqual(replay.returncode, 0, replay.stderr)
+                self.assertEqual(json.loads(replay.stdout)["status"], "archived")
+                self.assertNotEqual(self.work_command(command, {**first, "path": path}, "session-2").returncode, 0)
+        self.assertEqual(self.receive("session-1", work=True), [second])
 
     def test_simultaneous_conflicting_panel_writes_keep_one_complete_answer(self):
         card = self.create()

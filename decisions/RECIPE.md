@@ -78,12 +78,21 @@ session.
   reason and tells the session not to proceed as proposed. "Told …" and "could not be told" lines
   name the requester the way the card does.
 - Codex replies are written by `decision-file-guard.py record` on the card's machine. The helper
-  checks the card's original session ID and replaces the file atomically. An explanation request
-  has a request ID and keeps `status: pending`. The originating Codex session receives replies
+  checks the card's original session ID and replaces the file atomically. It records the wake
+  intent before releasing the folder lock. It then verifies the original idle thread in the
+  managed daemon or the launcher's private app-server bridge and queues a fixed marker. It matches
+  the recorded working directory or, for legacy cards, the owning Git checkout. The original
+  thread's prompt hook writes a receipt per saved reply it reads on that marker. The usual panel
+  refresh reads wake states once per project with saved Codex replies. An unconfirmed wake stays
+  unconfirmed until the hook writes its receipt.
+  An explanation has a request ID and keeps `status: pending`. The original session reads replies
   via `UserPromptSubmit` or `receive`. It acknowledges an explanation after handling it and
   archives final decisions in `.decisions/done/`.
-- A decided hand-written card offers "Notify again". A Codex reply offers "Copy prompt to retry in
-  Codex" so the user can submit the prompt in the original session and read the same saved reply.
+- A decided hand-written card offers "Notify again". A saved Codex reply offers "Retry Codex
+  notification" after a definite failure or when the legacy card has no wake history. The retry
+  helper compares the reply and attempt under the folder lock, writes a new attempt before sending,
+  and releases the lock before contacting the app-server. "Copy prompt to check for replies in
+  Codex" lets the user read the saved reply in the original session.
 - A card leaves the panel when the session moves it to `.decisions/done/`.
 - "Expand" hides the tab block and gives the panel its room (content centered, 860 px wide at most);
   "Restore" brings it. Pane zoom (`pane.zoom`) is separate.

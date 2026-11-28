@@ -42,23 +42,29 @@ test("hc failing to run names the session by its label and keeps the error", asy
   assert.equal(calls[0][1], "m5/t3");
 });
 
-test("Codex records the reply on the file's machine with session identity instead of a terminal", async () => {
+test("the panel records and requests a wake on the card's machine for its exact session", async () => {
   const item = { on: "m5", path: "/same repo/.decisions/codex-card.md", requester: "m5/t3", sessionId: "session-1", detailsRequest: "" };
   const calls = [];
   const exec = async (...args) => {
     calls.push(args);
-    return { code: 0, stdout: "decision\n", stderr: "" };
+    return { code: 0, stdout: '{"kind":"decision","wake":"unknown"}\n', stderr: "" };
   };
   const note = "Keep this exact.\n$(echo literal)";
 
-  assert.equal(await recordCodex(exec, item, "rejected", note), "decision");
+  assert.deepEqual(await recordCodex(exec, item, "rejected", note), { kind: "decision", wake: "unknown" });
   const [[program, argv, options]] = calls;
   assert.equal(program, "sh");
   assert.deepEqual(JSON.parse(argv.at(-1)), {
-    path: item.path, session_id: "session-1", decision: "rejected", note, details_request: "",
+    path: item.path, session_id: "session-1", decision: "rejected", note, details_request: "", wake: true,
   });
   assert.deepEqual(options, { on: "m5", cwd: "/same repo/.decisions" });
   assert.ok(!JSON.stringify(calls).includes("m5/t3"));
+});
+
+test("an older installed Codex helper still records a details request", async () => {
+  const exec = async () => ({ code: 0, stdout: "details\n", stderr: "" });
+  const item = { path: "/repo/.decisions/codex-card.md", sessionId: "session-1" };
+  assert.deepEqual(await recordCodex(exec, item, "Explain the question and options", ""), { kind: "details" });
 });
 
 test("a structured choice goes to the app-server bridge on the card's machine", async () => {

@@ -17,6 +17,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from uuid import UUID, uuid4
 
 
 QUESTION = "item/tool/requestUserInput"
@@ -26,6 +27,10 @@ SOCKET_NAME = "codex.sock"
 SOCKET_PREFIX = "herdr-codex-"
 RUNTIME = Path("/tmp").resolve()
 PANEL_PATH = "/decisions"
+WAKE_PATH = "/inbox-wake"
+WAKE_INPUT = [{"type": "text", "text": "[herdr:decisions:inbox]", "text_elements": []}]
+THREAD_OPEN = {"thread/start", "thread/resume", "thread/fork"}
+WAKE_REQUEST_PREFIX = "herdr-inbox:"
 
 
 def encode(value):
@@ -284,7 +289,95 @@ class Questions:
                     print(f"codex-structured: {error}", file=sys.stderr)
 
 
-async def relay(websocket, child, questions, connected):
+class WakeOwner:
+    """Expose only the thread opened by this launcher's currently connected TUI."""
+
+    def __init__(self, endpoint):
+        self.registration = Path(endpoint).with_name("wake-owner.json")
+        self.session = None
+        self.generation = object()
+        self.opening = None
+        self.requests = {}
+
+    def clear(self):
+        self.session = self.opening = None
+        self.generation = object()
+        with suppress(OSError):
+            self.registration.unlink(missing_ok=True)
+
+    def client(self, message):
+        method = message.get("method")
+        if method in THREAD_OPEN:
+            if method == "thread/start" and (message.get("params") or {}).get("ephemeral") is True:
+                # Background title generation opens a temporary thread on the same connection.
+                return
+            self.clear()
+            self.opening = message.get("id")
+        elif method == "thread/unsubscribe" and (message.get("params") or {}).get("threadId") == self.session:
+            self.clear()
+
+    def server(self, message):
+        key = message.get("id")
+        if "method" not in message and isinstance(key, str) and key.startswith(WAKE_REQUEST_PREFIX):
+            waiting = self.requests.get(key)
+            if waiting is not None and not waiting.done():
+                waiting.set_result(message)
+            return False
+        if (message.get("method") == "thread/closed"
+                and (message.get("params") or {}).get("threadId") == self.session):
+            self.clear()
+        if self.opening is None or key != self.opening or "method" in message:
+            return True
+        self.opening = None
+        result = message.get("result")
+        if not isinstance(result, dict) or not isinstance(result.get("thread"), dict):
+            return True
+        thread = result["thread"]
+        session = thread.get("id", "")
+        environments = thread.get("environments")
+        if environments is not None:
+            if not environments or environments[0].get("environmentId") != "local":
+                return True
+            cwd = environments[0].get("cwd", "")
+        else:
+            cwd = thread.get("cwd", "")
+        if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not isinstance(session, str) or not session:
+            return True
+        if str(UUID(session)) != session:
+            return True
+        project = git_root(cwd)
+        if project:
+            # The directory is private and unique to this launcher process.
+            draft = self.registration.with_suffix(".tmp")
+            draft.write_text(encode({"session_id": session, "project": str(project)}), encoding="utf-8")
+            draft.replace(self.registration)
+            self.session = session
+        return True
+
+    async def forward(self, message, send):
+        method, params, key = message["method"], message["params"], message["id"]
+        if not self.session or params.get("threadId") != self.session:
+            raise ValueError("The originating Codex TUI does not own this thread.")
+        if method == "thread/read":
+            payload = {"threadId": self.session, "includeTurns": False}
+        elif method == "thread/queue/add":
+            wake_id = params["clientUserMessageId"]
+            if str(UUID(wake_id)) != wake_id or params.get("input") != WAKE_INPUT:
+                raise ValueError("Invalid inbox wake request.")
+            payload = {"threadId": self.session, "clientUserMessageId": wake_id, "input": WAKE_INPUT}
+        else:
+            raise ValueError("Unsupported inbox wake method.")
+        internal = WAKE_REQUEST_PREFIX + str(uuid4())
+        done = asyncio.get_running_loop().create_future()
+        self.requests[internal] = done
+        try:
+            await send({"id": internal, "method": method, "params": payload})
+            return {**await asyncio.wait_for(done, 4), "id": key}
+        finally:
+            self.requests.pop(internal, None)
+
+
+async def relay(websocket, child, questions, connected, owner):
     async def send(message):
         child.stdin.write((encode(message) + "\n").encode())
         await child.stdin.drain()
@@ -293,16 +386,38 @@ async def relay(websocket, child, questions, connected):
         async for frame in websocket:
             message = json.loads(frame)
             if questions.client(message):
+                owner.client(message)
                 await send(message)
 
     async def to_tui():
         while frame := await child.stdout.readline():
             message = json.loads(frame)
             try:
+                if not owner.server(message):
+                    continue
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                print(f"codex-structured inbox wake: {error}", file=sys.stderr)
+            try:
                 questions.server(message)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 print(f"codex-structured: {error}", file=sys.stderr)
             await websocket.send(frame.decode().rstrip("\n"))
+
+    if websocket.request.path == WAKE_PATH:
+        generation = owner.generation
+        for method in ("thread/read", "thread/queue/add"):
+            try:
+                message = json.loads(await asyncio.wait_for(websocket.recv(), 3))
+                if (not connected.is_set() or owner.generation is not generation
+                        or message.get("method") != method):
+                    raise ValueError("The originating Codex TUI is unavailable for this inbox wake.")
+                result = await owner.forward(message, send)
+                await websocket.send(encode(result))
+                if "error" in result:
+                    break
+            except (ValueError, KeyError, TypeError, AttributeError, OSError, asyncio.TimeoutError):
+                break
+        return
 
     if websocket.request.path == PANEL_PATH:
         try:
@@ -326,6 +441,7 @@ async def relay(websocket, child, questions, connected):
             task.result()
     finally:
         connected.clear()
+        owner.clear()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -347,8 +463,9 @@ async def launch(tui_args, server_args):
     with tempfile.TemporaryDirectory(dir=RUNTIME, prefix=SOCKET_PREFIX) as directory:
         endpoint = str(Path(directory) / SOCKET_NAME)
         questions = Questions(terminal, endpoint)
+        owner = WakeOwner(endpoint)
         connected = asyncio.Event()
-        async with unix_serve(lambda ws: relay(ws, child, questions, connected), path=endpoint,
+        async with unix_serve(lambda ws: relay(ws, child, questions, connected, owner), path=endpoint,
                               origins=[None], max_size=32 * 1024 * 1024):
             child = await asyncio.create_subprocess_exec(
                 "codex", "app-server", *server_args, stdin=asyncio.subprocess.PIPE,
@@ -416,7 +533,11 @@ def main():
         tui_args = args.tui_args
         if tui_args[:1] == ["--"]:
             tui_args = tui_args[1:]
-        return asyncio.run(launch(tui_args, args.server_arg))
+        # Shell wrappers prefix --no-daemon. This launch already uses a private app-server.
+        first_tui_arg = 0
+        while first_tui_arg < len(tui_args) and tui_args[first_tui_arg] == "--no-daemon":
+            first_tui_arg += 1
+        return asyncio.run(launch(tui_args[first_tui_arg:], args.server_arg))
     except (ImportError, OSError, ValueError, TimeoutError) as error:
         parser.exit(1, f"codex-structured: {error}\n")
     except KeyboardInterrupt:

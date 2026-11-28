@@ -1,8 +1,9 @@
 // Reading the decisions of every project with an open pane, on this machine and others. Herdr's
 // I/O is passed in, so this runs under `node --test`.
 
-import { parse } from "./decision-file.js";
+import { CODEX, DECIDED, PENDING, parse } from "./decision-file.js";
 import { machineOf, placeKey, addressOf, mergeSnapshots } from "./places.js";
+import { readCodexWakeStates } from "./tell.js";
 
 export const DIR = ".decisions";
 // exec waits 30 s by default; a slow machine should not keep its cards that stale.
@@ -196,6 +197,17 @@ export class Refresher {
     for (const path of found.stdout.split("\n").filter(Boolean).sort()) {
       const item = parse(await this.io.readTextFile(path, { on }), path);
       if (item) items.push({ ...item, on, key: placeKey(on, path), requester: addressOf(on, item.requester) });
+    }
+    const replies = items.filter((item) => item.source === CODEX &&
+      (item.status === DECIDED || (item.status === PENDING && item.detailsPending)));
+    if (replies.length) {
+      const states = await readCodexWakeStates(this.io.exec, readOptions(on, { cwd: dir })).catch(() => null);
+      for (const item of replies) {
+        const state = states?.[item.path];
+        const details = item.status === PENDING;
+        if (state?.session_id === item.sessionId && state.kind === (details ? "details" : "decision")
+          && state.details_request === (details ? item.detailsRequest : "")) item.wakeState = state;
+      }
     }
     return { items, found: true };
   }

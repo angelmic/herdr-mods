@@ -16,7 +16,7 @@ import { strings } from "./strings.js";
 import { bySpace } from "./groups.js";
 import { requesterLabel, placesOf, newlyPending } from "./places.js";
 import { Refresher, DIR } from "./refresh.js";
-import { answerCodexQuestion, recordCodex, tellRequester } from "./tell.js";
+import { answerCodexQuestion, recordCodex, retryCodexWake, tellRequester } from "./tell.js";
 import { panes, spaces, machines, focused, props, layout, exec, hc, readTextFile, writeTextFile, watchFolder, theme, settings, notify, setBadge, checking, run } from "herdr";
 
 const REFRESH_MS = 15000;
@@ -27,6 +27,7 @@ const MAIN_BLOCK = "main";
 const READING_WIDTH = 860;
 
 const isPending = (item) => item.status === PENDING;
+const canRetryWake = (item) => ["saved", "failed"].includes(item.wakeState?.wake);
 
 export default class Decisions extends View {
   init(_props, cx) {
@@ -167,8 +168,10 @@ export default class Decisions extends View {
           this.message = await this.answerDialog(item, decision, note);
           await this.record(item, decision, note).catch(() => null);
         } else if (item.source === CODEX) {
-          const kind = await recordCodex(exec, item, decision, note);
-          this.message = kind === "details" ? this.text.codexDetailsQueued : this.text.codexQueued;
+          const { kind, wake } = await recordCodex(exec, item, decision, note);
+          if (kind === "details") this.toggled.add(item.key);
+          const saved = kind === "details" ? this.text.codexDetailsQueued : this.text.codexQueued;
+          this.message = [saved, this.text.codexWake[wake]].filter(Boolean).join(" ");
         } else if (item.source === CODEX_STRUCTURED) {
           const status = await answerCodexQuestion(exec, item, decision);
           this.message = {
@@ -189,6 +192,27 @@ export default class Decisions extends View {
 
   resend(item, cx) {
     cx.spawn(async (cx) => { this.message = (await this.tell(item, item.decision, item.note)) ?? this.text.notified(this.who(item.requester)); cx.notify(); });
+  }
+
+  retryWake(item, cx) {
+    if (this.busy.has(item.key) || !canRetryWake(item)) return;
+    this.busy.add(item.key);
+    cx.spawn(async (cx) => {
+      try { this.message = this.text.codexWake[(await retryCodexWake(exec, item)).wake]; }
+      catch (e) { this.message = this.text.codexRetryFailed(e.message ?? e); }
+      finally { this.busy.delete(item.key); this.refresh(cx); cx.notify(); }
+    });
+    cx.notify();
+  }
+
+  codexReply(item, key, t, busy) {
+    const text = this.text;
+    return v_flex().px(10).pb(8).gap(6)
+      .child(div().text_size(11).text_color(t.muted).child(isPending(item) ? text.codexDetailsQueued : text.codexQueued))
+      .child(div().text_size(11).text_color(t.muted).child(text.codexWake[item.wakeState?.wake] ?? text.codexWake.unknown))
+      .when(canRetryWake(item), (e) => e.child(h_flex().child(
+        this.button(`dec-retry-wake-${key}`, busy ? text.working : text.codexRetryWake, t, false, (_e, cx) => this.retryWake(item, cx))
+      )));
   }
 
   block() { return props()?.block ?? "decisions"; }
@@ -245,6 +269,7 @@ export default class Decisions extends View {
     const choices = item.options.length ? item.options : [APPROVED];
     const codex = item.source === CODEX;
     const structured = item.source === CODEX_STRUCTURED;
+    const hasCodexReply = codex && (!pending || item.detailsPending);
     const unconfirmed = item.structuredDelivery === "unconfirmed";
     const origin = codex || structured ? text.codexFrom(item.sessionId) : item.requester && text.from(this.who(item.requester));
     return v_flex().w_full().max_w(READING_WIDTH).flex_none().rounded(8).border_1().border_color(pending ? t.blocked : t.border).bg(t.surface)
@@ -253,6 +278,7 @@ export default class Decisions extends View {
         .child(div().w(8).h(8).flex_none().rounded(4).bg(pending ? t.blocked : t.done))
         .child(div().flex_1().min_w(0).font_semibold().when(!open, (e) => e.truncate()).child(item.title))
         .when(!pending, (e) => e.child(div().flex_none().max_w(120).truncate().text_size(11).text_color(t.muted).child(this.label(item.decision)))))
+      .when(hasCodexReply, (e) => e.child(this.codexReply(item, key, t, busy)))
       .when(open, (e) => e.child(v_flex().w_full().px(10).pb(10).gap(8)
         .child(div().text_size(11).text_color(t.dim).child([item.project, origin, item.created].filter(Boolean).join(" · ") || item.id))
         .children(this.body(item, key, t))
@@ -273,9 +299,8 @@ export default class Decisions extends View {
             .child(this.button(`dec-no-${key}`, text.reject, t, false, (_e, cx) => this.startReject(item, cx)))
             .when(!this.notes.has(item.key), (e) => e.child(this.button(`dec-addnote-${key}`, text.addNote, t, false, (_e, cx) => this.addNote(item.key, cx)))))))
         .when(!pending, (e) => e.child(div().text_size(11).text_color(t.muted).child(text.decidedLine(this.label(item.decision), item.note))))
-        .when(codex && (!pending || item.detailsPending), (e) => e
-          .child(div().text_size(11).text_color(t.muted).child(pending ? text.codexDetailsQueued : text.codexQueued))
-          .child(this.button(`dec-retry-${key}`, text.codexCopyRetry, t, false, (_e, cx) => {
+        .when(hasCodexReply, (e) => e
+          .child(this.button(`dec-copy-inbox-${key}`, text.codexCopyRetry, t, false, (_e, cx) => {
             cx.write_to_clipboard(text.codexRetryPrompt);
             this.message = text.copied;
             cx.notify();

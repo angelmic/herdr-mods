@@ -104,9 +104,16 @@ cp decisions/hooks/decision-file-guard.py "${CODEX_HOME:-$HOME/.codex}/hooks/"
 同一個 session 換終端續作仍可收到原回覆。兩個 Codex session 即使在同一個 repo，先後用了同一個 Herdr
 終端，也各自只會收到自己的回覆。
 
-Codex 若正在等候工具讀取，可在同一輪收到回覆。閒置時會在專案內收到下一則提示時讀取。
-要重試，按卡片上的「複製 Codex 重試提示」，再送到卡片所列的原 session。原答案會保留到該 session 處理完並歸檔。
-重試會讀到同一筆回覆。選「詳細解釋問題與選項」會要求說明，原批准仍待決。
+Codex 若正在等候工具讀取，可在同一輪收到回覆。原 session 閒置時，面板會透過 Codex 管理的 app-server
+daemon 或下方的選用啟動器嘗試喚醒。兩條路徑都使用卡片所在機器的 Codex 0.172.0 app-server 佇列與
+Python 的 `websockets` 套件（14 以上）。工具透過私有 Unix socket 核對完整 thread ID 和工作目錄。
+舊卡片沒有記錄工作目錄時，工具會核對 thread 的目錄是否屬於卡片所在的 Git checkout。
+佇列輸入只有固定的收件匣標記。面板等原 session 的提示 hook 讀到該筆回覆才確認送達。
+
+面板會分別顯示回覆已儲存，以及原 session 是否已確認收到。確認通知失敗，或舊卡片從未嘗試通知時，
+可以按「重送 Codex 通知」。等待確認時，面板會在重新整理後顯示晚到的收件結果。
+也可以按「複製提示到 Codex 查收回覆」，將提示貼到卡片所列的原 session。
+回覆會保留到原 session 處理完。選「詳細解釋問題與選項」會要求說明，原批准仍待決。
 
 ### Codex 原生提問
 
@@ -119,6 +126,8 @@ python3 "${CODEX_HOME:-$HOME/.codex}/hooks/codex-structured.py" launch
 ```
 
 Codex TUI 的參數放在 `launch --` 後面，例如 `launch -- resume SESSION_ID`。
+啟動器會自行啟動 app-server，因此會消耗 shell 包裝器加在最前面的 `--no-daemon` 參數。
+啟動器也支援獨立 Codex session 的一般決策卡。舊卡片可在原 Git checkout 用完整 session ID 續作。
 在 Codex 切到 Plan 模式即可使用 `request_user_input`。若要在 Default 模式開啟實驗性的原生提問，
 請在 `--` 前加上 `--server-arg=--enable --server-arg=default_mode_request_user_input`。
 啟動器透過私有 Unix socket，將原生 TUI 連到本次啟動的 Codex app-server。
@@ -222,7 +231,8 @@ make report-webhooks SINCE=7d
 
 - 其他機器（`hc machine add`）上的 pane 透過 herdr-core 讀取。這些資料夾無法監看，
   所以決策要等每 15 秒一次的重新整理才會出現，不會即時顯示。
-- 約定檔要求 agent 在採取動作前重新讀決策檔。閒置的 Codex session 要收到下一則提示才會讀取已儲存的回覆。
+- 自動喚醒需要原 thread 已載入 Codex 管理的 daemon，或透過選用啟動器連線。使用內嵌 app-server 的
+  session 可在下一則提示讀取已儲存的回覆。Herdr 的終端送出條件只核對閒置狀態。
 - Dock 數字是所有 mod 共用的，最後設定的那個生效。
 - 放大是把版面裡 id 為 `main` 的區塊隱藏；版面沒有這個區塊就不能放大。
 

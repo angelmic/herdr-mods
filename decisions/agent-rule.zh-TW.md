@@ -40,13 +40,36 @@ JSON
 加上 `--wait 30` 可在這一輪最多等候 30 秒。
 
 ```sh
-python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" receive
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" receive --work
 ```
 
 `kind: "details"` 表示使用者要求說明。解釋選項及回應備註後，用回覆裡的值執行
 `decision-file-guard.py ack-details <path> <request>`，保留原卡待決，再請使用者回到原卡批准。
-收到 `kind: "decision"` 時，重讀卡片、處理選項與備註一次，再移到 `.decisions/done/`。
-重複收到同一張卡的最終答案或同一個說明請求時，視為同一筆回覆的重試。
+
+收到 `kind: "decision"` 時，重讀卡片並核對選項與備註。提示 hook 和
+`receive --work` 都只讀取答覆。用回覆裡的 `path` 與 `work.key`，從原 Codex session 認領工作。
+
+```sh
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" claim-work "$card_path" "$work_key"
+```
+
+- `start` 表示這次呼叫取得開工權。若決定是 `rejected`，處理駁回原因，原提案仍不得執行。
+- `claimed` 表示這個 session 已取得開工權，可能在執行途中中斷。先查作業的持久化結果。
+  確認已成功就結案。查不到結果時，原處理程序可能仍在執行。
+  只有作業能證明可安全續作，或能用作業本身的冪等機制與同一個作業鍵安全重試時，
+  才繼續執行。作業支援自訂冪等鍵時可使用 `work.key`。結果不明又無法安全重試時，
+  回報不確定之處並保留卡片。
+- `archived` 表示卡片已結案。`blocked` 或指令失敗時先查明原因。
+  若先前的代理可能已用舊流程處理過答覆，即使收到 `start`，也先核對作業結果再動手。
+
+確認決定處理完畢後，用同一個鍵歸檔卡片。相同的最終答覆可以安全地重跑歸檔指令。
+
+```sh
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" complete-work "$card_path" "$work_key"
+```
+
+認領紀錄在重啟後仍然有效，重送通知也沿用同一個鍵。認領紀錄只證明開工權已發出，
+實際是否產生效果，須以作業的持久化結果為準。未加 `--work` 的 `receive` 保留原回覆格式，供舊版讀取端使用。
 
 ## 手寫決策檔
 
@@ -86,8 +109,11 @@ Claude Code 的手寫卡透過 `hc send` 通知，Codex 決策卡由提示 hook 
 - 被駁回時（`decision: "rejected"`），`note` 是他寫的駁回原因。不要照原提案進行，依原因調整後續做法；
   調整後還需要他決定，就開一個新的決策檔。
 - 沒收到通知也要檢查：每完成一段工作、或要動到這個決策相關的事之前，讀一次自己開的決策檔。
-- 處理完把檔案移到 `.decisions/done/`，面板就不再顯示。
-- 他直接在對話裡回答了，視同已決定：不要等面板。馬上把決策檔的 `status` 改成 `decided`，
-  補上 `decision`（他的決定）、`note`（寫「在對話中回覆」和必要的補充）、`decided_at`，然後照著執行；
-  處理完一樣移到 `.decisions/done/`。對話裡的回答如果只涵蓋一部分，就改寫決策檔，只留還沒決定的部分。
-- 決策已經不需要了（情況改變、你自己解決了）就直接把檔案移到 `.decisions/done/`。
+- Codex 卡片處理完後，用 `complete-work` 歸檔。手寫卡片移到 `.decisions/done/`。
+  面板會移除已歸檔的卡片。
+- 使用者在對話裡回答時視同已決定。Codex 卡片用 `decision-file-guard.py record` 記錄，
+  傳入一個 JSON 引數，包含 `path`、`session_id`（原 `CODEX_THREAD_ID`）、`decision` 和
+  `note`（註明「在對話中回覆」並保留補充內容）。接著用 `receive --work` 讀取並依上述流程認領。
+  手寫卡片則將 `status` 改成 `decided`，補上 `decision`、`note`、`decided_at`，處理後歸檔。
+  若回答只涵蓋一部分，就改寫待決檔，只留還沒決定的部分。
+- 若仍待決的事項已經不需要使用者決定，將檔案移到 `.decisions/done/`。

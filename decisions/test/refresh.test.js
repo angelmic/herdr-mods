@@ -212,6 +212,31 @@ test("reads on another machine time out after 5 s, and reads here keep exec's de
   assert.equal(w.callsOn(null, "true").length, 0);
 });
 
+test("one project read reconciles all remote wakes and drops a stale details state", async () => {
+  const w = new World();
+  const dir = "/repo/.decisions";
+  const decided = `${dir}/codex-a.md`;
+  const details = `${dir}/codex-b.md`;
+  const card = (fields) => `---\nsource: codex\nsession_id: session\n${fields}\n---\nBody\n`;
+  w.pane("m5", "/repo");
+  w.repo("m5", "/repo");
+  w.write("m5", decided, card("status: decided\ndecision: approved"));
+  w.write("m5", details, card("status: pending\ndetails_request: current"));
+  const state = { session_id: "session", wake: "confirmed", wake_id: "attempt" };
+  w.rules.push((command, args) => command === "sh" && args[3] === "wake-states"
+    ? { code: 0, stdout: JSON.stringify({
+      [decided]: { ...state, kind: "decision", details_request: "" },
+      [details]: { ...state, kind: "details", details_request: "older" },
+    }) } : undefined);
+
+  await w.refresher.refresh();
+  const [call] = w.callsOn("m5", "sh");
+  assert.equal(w.callsOn("m5", "sh").length, 1);
+  assert.deepEqual(call.options, { on: "m5", cwd: dir, timeout: 5000 });
+  const [{ items }] = w.refresher.snapshot().projects;
+  assert.deepEqual(items.map((item) => item.wakeState?.wake), ["confirmed", undefined]);
+});
+
 test("a project that fails to read keeps its last read, and the machine's other projects update", async () => {
   const w = new World();
   w.pane("m5", "/srv/a"); w.repo("m5", "/srv/a"); w.write("m5", "/srv/a/.decisions/a.md", decision("a1"));

@@ -50,14 +50,44 @@ are already waiting for the answer, or need to retry a lost delivery, read from 
 session using the helper. Add `--wait 30` to wait up to 30 seconds during the current turn.
 
 ```sh
-python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" receive
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" receive --work
 ```
 
 For `kind: "details"`, explain the options and address the note. Then run
 `decision-file-guard.py ack-details <path> <request>` using the values from that reply. Keep the
-card pending and refer the person back to it for approval. For `kind: "decision"`, re-read the
-card, handle the choice and note once, and archive it in `.decisions/done/`. A repeated report
-for the same card or details request is a retry of the same reply.
+card pending and refer the person back to it for approval.
+
+For `kind: "decision"`, re-read the card and verify the saved choice and note. Neither the
+prompt hook nor `receive --work` grants permission to start. Run the claim helper with the
+reply's `path` and `work.key` from the original Codex session.
+
+```sh
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" claim-work "$card_path" "$work_key"
+```
+
+- `start` grants this invocation permission to begin handling the final reply. For
+  `rejected`, handle the reason and leave the rejected action unexecuted.
+- `claimed` means the session already obtained permission, possibly before an interruption.
+  Check the operation's durable outcome. If it already succeeded, proceed to completion.
+  A missing result can mean the original handler is still running.
+  Resume unfinished work only if the operation proves it is safe to resume, or use the
+  operation's own idempotency mechanism with the same operation key. Use `work.key` as that
+  key where the operation accepts it. If the outcome is unknown and safe replay is unavailable,
+  report the uncertainty and leave the card open.
+- `archived` means the card is already closed. `blocked` or a command error requires
+  investigation before acting. If a prior agent could have acted through the legacy workflow,
+  verify the operation's outcome before starting, even after receiving `start`.
+
+Once you have verified that the decision has been handled, close it with the same key. This
+archives the card, and repeating the command on the same final answer is safe.
+
+```sh
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" complete-work "$card_path" "$work_key"
+```
+
+The claim survives a restart and uses the same key across notification retries. It records
+permission to start. The operation's durable outcome establishes whether its effects happened.
+Plain `receive` retains its original reply format for older readers.
 
 ## How to write a card by hand
 
@@ -101,9 +131,13 @@ handwritten cards use `hc send`. Codex cards use the session's prompt hook or `r
   adjust to the reason. If the adjusted plan needs their decision too, write a new decision file.
 - Check even without a notification: read your open decision files after each piece of work and
   before you touch anything a decision covers.
-- When you have handled it, move the file to `.decisions/done/`. The panel stops showing it.
-- An answer in the chat counts as the decision. Do not wait for the panel: set `status: decided`
-  yourself, add `decision` (what they chose), `note` (say it was answered in the chat, plus
-  anything they added) and `decided_at`, act on it, then move the file to `.decisions/done/`.
-  If the answer settles only part of it, rewrite the file to ask only what is still open.
-- If the decision is no longer needed, move the file to `.decisions/done/` as well.
+- When you finish handling a Codex card, use `complete-work` as above. For a handwritten
+  card, move it to `.decisions/done/`. The panel stops showing the archived card.
+- An answer in the chat counts as the decision. For a Codex card, use
+  `decision-file-guard.py record` with one JSON argument containing `path`, `session_id`
+  (the original `CODEX_THREAD_ID`), `decision` and `note` (indicate that they answered in
+  chat and include their added context). Then use `receive --work` and the claim flow.
+  For a handwritten card, set `status: decided`, add `decision`, `note` and `decided_at`,
+  then handle and archive it. If the answer settles only part of it, rewrite the pending
+  file to ask only what is still open.
+- If a pending decision is no longer needed, move its file to `.decisions/done/`.
