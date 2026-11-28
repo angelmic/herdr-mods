@@ -109,9 +109,9 @@ class CodexWakeTests(unittest.TestCase):
                                 cwd=self.cwd, capture_output=True, text=True, timeout=15)
         return json.loads(result.stdout)
 
-    def retry(self, card, state):
+    def retry(self, card, state, *, auto=False):
         return guard.retry_codex(self.cwd, str(card), SESSION, state["kind"],
-                                 state["details_request"], state["wake_id"])
+                                 state["details_request"], state["wake_id"], auto=auto)
 
     def prompt(self, *, session=SESSION, shell_session=SESSION, cwd=None, prompt=guard.WAKE_MESSAGE,
                event_name="UserPromptSubmit"):
@@ -180,13 +180,29 @@ class CodexWakeTests(unittest.TestCase):
         initial = self.states()[str(card)]
         self.server.on_queue = lambda _: self.prompt()
         with patch.object(guard, "connect_daemon", return_value=nullcontext(self.server)):
-            self.assertEqual(guard.wake_states(self.repo, retry_busy=True)[str(card)], initial)
+            self.retry(card, initial, auto=True)
+            self.assertEqual(self.states()[str(card)], initial)
             self.assertEqual(self.server.queued, [])
             self.server.thread["status"]["type"] = "idle"
             for _ in range(2):
-                self.assertEqual(guard.wake_states(self.repo, retry_busy=True)[str(card)]["wake"], "confirmed")
+                self.retry(card, initial, auto=True)
+                self.assertEqual(self.states()[str(card)]["wake"], "confirmed")
         self.assertEqual(len(self.server.queued), 1)
         self.assertEqual(self.server.queued[0]["threadId"], SESSION)
+
+    def test_auto_retry_keeps_busy_attempt_after_transient_connection_failure(self):
+        self.server.thread["status"]["type"] = "active"
+        card = self.card()
+        self.record(card)
+        initial = self.states()[str(card)]
+        with patch.object(guard, "connect_daemon", side_effect=OSError("temporarily offline")):
+            self.assertEqual(self.retry(card, initial, auto=True)["reason"], "busy")
+        self.assertEqual(self.states()[str(card)], initial)
+        self.server.thread["status"]["type"] = "idle"
+        with patch.object(guard, "connect_daemon", return_value=nullcontext(self.server)):
+            self.retry(card, initial, auto=True)
+            self.retry(card, initial, auto=True)
+        self.assertEqual(len(self.server.queued), 1)
 
     def test_automatic_retry_skips_a_reply_already_claimed_by_its_owner(self):
         card = self.card()
@@ -196,7 +212,7 @@ class CodexWakeTests(unittest.TestCase):
         self.receiver_cli("claim-work", str(card), reply["work"]["key"])
         self.server.thread["status"]["type"] = "idle"
         with patch.object(guard, "connect_daemon", return_value=nullcontext(self.server)):
-            guard.wake_states(self.repo, retry_busy=True)
+            self.retry(card, self.states()[str(card)], auto=True)
         self.assertEqual(self.server.queued, [])
 
     def test_lookup_rechecks_owner_after_final_get_and_refuses_ambiguity(self):

@@ -467,7 +467,7 @@ def app_server_request(conn, method, params, deadline):
     raise TimeoutError("no matching Codex response")
 
 
-def wake_codex(card, session, session_cwd, wake_id, still_current, *, probe_only=False):
+def wake_codex(card, session, session_cwd, wake_id, still_current):
     """Queue once on the exact loaded thread. Only its hook can confirm the reply."""
     delivery = "failed"
     try:
@@ -507,14 +507,14 @@ def wake_codex(card, session, session_cwd, wake_id, still_current, *, probe_only
                 reported_cwd = Path(environments[0]["cwd"])
             if (not reported_cwd.is_absolute() or git_root(reported_cwd) != str(project)
                     or (cwd is not None and reported_cwd.resolve() != cwd)
-                    or not still_current() or time.monotonic() >= deadline):
+                    or time.monotonic() >= deadline):
                 return delivery
             if thread["status"]["type"] == "active":
                 return "busy"
             if thread["status"]["type"] != "idle":
                 return delivery
-            if probe_only:
-                return "ready"
+            if not still_current():
+                return delivery
             # Queueing avoids steering a turn if another client starts one after the idle check.
             delivery = "unknown"
             response = app_server_request(conn, "thread/queue/add", {
@@ -697,20 +697,38 @@ def record_result(kind, card, meta):
     return wake_result(card, kind, wake_id, wake)
 
 
-def deliver_wake(card, session, session_cwd, wake_id, reply, *, auto=False):
+def reserve_retry(card, meta, reply, wake_id):
+    write_atomic(retry_file(card), json.dumps({"binding": reply_binding(meta, reply), "wake_id": wake_id}), durable=True)
+
+
+def deliver_wake(card, session, session_cwd, wake_id, reply, *, previous_busy=None):
+    reserved = previous_busy is None
+
     def still_current():
+        nonlocal reserved
         with lock_folder(card.parent):
             try:
                 header, _ = card_header(card.read_text(encoding="utf-8"))
             except FileNotFoundError:
                 return False
             meta = card_meta(header)
-            if auto and reply["kind"] == "decision" and work_status(card, final_work_key(card, session, reply)) != "unclaimed":
+            if not owns_card(meta, session) or saved_reply(card, meta) != reply:
                 return False
-            return (owns_card(meta, session) and saved_reply(card, meta) == reply
-                    and reply_wake(card, meta, reply) == (wake_id, "unknown"))
+            current = reply_wake(card, meta, reply)
+            if previous_busy is None:
+                return current == (wake_id, "unknown")
+            if current != (previous_busy, "failed") or (card.parent / "done" / card.name).exists():
+                return False
+            if reply["kind"] == "decision" and work_status(card, final_work_key(card, session, reply)) != "unclaimed":
+                return False
+            # Keep the busy attempt eligible until the same verified connection is ready to send.
+            reserve_retry(card, meta, reply, wake_id)
+            reserved = True
+            return True
 
     status = wake_codex(card, session, session_cwd, wake_id, still_current)
+    if not reserved:
+        return wake_result(card, reply["kind"], previous_busy, wake_status(card, session, previous_busy))
     if status in {"failed", "busy"}:
         try:
             if status == "busy":
@@ -722,8 +740,11 @@ def deliver_wake(card, session, session_cwd, wake_id, reply, *, auto=False):
     while True:
         wake = wake_status(card, session, wake_id)
         remaining = deadline - time.monotonic()
-        if status != "accepted" or wake != "unknown" or remaining <= 0:
-            return wake_result(card, reply["kind"], wake_id, wake)
+        if previous_busy is not None or status != "accepted" or wake != "unknown" or remaining <= 0:
+            result = wake_result(card, reply["kind"], wake_id, wake)
+            if previous_busy is not None:
+                result["wake_id"] = wake_id
+            return result
         time.sleep(min(0.05, remaining))
 
 
@@ -749,17 +770,17 @@ def retry_codex(cwd, path, session, kind, request, observed_wake, *, auto=False)
                      (kind == "decision" and work_status(card, final_work_key(card, session, reply)) != "unclaimed")):
             return result
         wake_id = str(uuid4())
-        binding = reply_binding(meta, reply)
-        write_atomic(retry_file(card), json.dumps({"binding": binding, "wake_id": wake_id}), durable=True)
-    return deliver_wake(card, session, meta.get("session_cwd", ""), wake_id, reply, auto=auto)
+        if not auto:
+            reserve_retry(card, meta, reply, wake_id)
+    return deliver_wake(card, session, meta.get("session_cwd", ""), wake_id, reply,
+                        previous_busy=observed_wake if auto else None)
 
 
-def wake_states(root, *, retry_busy=False):
+def wake_states(root):
     folder = Path(root, ".decisions")
     states = {}
     if folder.is_symlink() or not folder.is_dir():
         return states
-    waiting = []
     with lock_folder(folder):
         for card in folder.glob("codex-*.md"):
             if not CODEX_CARD.fullmatch(card.name) or card.is_symlink():
@@ -770,22 +791,10 @@ def wake_states(root, *, retry_busy=False):
                 if not owns_card(meta, meta.get("session_id")):
                     continue
                 if reply := saved_reply(card, meta):
-                    state = states[str(card)] = reply_state(card, meta, reply)
-                    if retry_busy and state.get("reason") == "busy":
-                        waiting.append((card, meta.get("session_cwd", ""), state))
+                    states[str(card)] = reply_state(card, meta, reply)
             except (OSError, ValueError):
                 continue
-    attempted = False
-    for card, cwd, state in waiting:
-        session = state["session_id"]
-        if wake_codex(card, session, cwd, state["wake_id"], lambda: True, probe_only=True) != "ready":
-            continue
-        try:
-            attempted = True
-            retry_codex(root, str(card), session, state["kind"], state["details_request"], state["wake_id"], auto=True)
-        except (FileNotFoundError, ValueError):
-            pass  # Another panel or the original session may have settled the reply.
-    return wake_states(root) if attempted else states
+    return states
 
 
 def record_codex(cwd, path, session, decision, note, observed_request, *, wake=False):
@@ -998,7 +1007,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--codex", action="store_true", help="read a Codex Stop event")
     mode.add_argument("--codex-inbox", action="store_true", help="read a Codex UserPromptSubmit event")
-    actions = {"create": 0, "record": 1, "retry-wake": 1, "wake-states": 0, "retry-busy": 0, "locate-session": 1, "receive": 0,
+    actions = {"create": 0, "record": 1, "retry-wake": 1, "wake-states": 0, "retry-busy": 1, "locate-session": 1, "receive": 0,
                "ack-details": 2, "claim-work": 2, "complete-work": 2}
     mode.add_argument("action", nargs="?", choices=actions)
     parser.add_argument("arguments", nargs="*", metavar="ARG")
@@ -1022,15 +1031,15 @@ def main():
                 result = record_codex(cwd, data["path"], data["session_id"], data["decision"], data["note"],
                                       data.get("details_request", ""), wake=data.get("wake") is True)
                 print(json.dumps(result) if isinstance(result, dict) else result)
-            elif args.action == "retry-wake":
+            elif args.action in {"retry-wake", "retry-busy"}:
                 data = json.loads(args.arguments[0])
                 print(json.dumps(retry_codex(cwd, data["path"], data["session_id"], data["kind"],
-                                             data["details_request"], data["wake_id"])))
+                                             data["details_request"], data["wake_id"], auto=args.action == "retry-busy")))
             elif args.action == "locate-session":
                 print(json.dumps(locate_session(cwd, json.loads(args.arguments[0])["session_id"])))
-            elif args.action in {"wake-states", "retry-busy"}:
+            elif args.action == "wake-states":
                 root = git_root(cwd)
-                print(json.dumps(wake_states(root, retry_busy=args.action == "retry-busy") if root else {}))
+                print(json.dumps(wake_states(root) if root else {}))
             elif args.action == "ack-details":
                 ack_details(cwd, args.arguments[0], session, args.arguments[1])
             elif args.action in {"claim-work", "complete-work"}:

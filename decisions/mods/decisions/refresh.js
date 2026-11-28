@@ -3,7 +3,7 @@
 
 import { CODEX, DECIDED, PENDING, parse } from "./decision-file.js";
 import { machineOf, placeKey, addressOf, mergeSnapshots } from "./places.js";
-import { readCodexWakeStates } from "./tell.js";
+import { readCodexWakeStates, retryCodexWake } from "./tell.js";
 
 export const DIR = ".decisions";
 // exec waits 30 s by default; a slow machine should not keep its cards that stale.
@@ -202,15 +202,23 @@ export class Refresher {
       (item.status === DECIDED || (item.status === PENDING && item.detailsPending)));
     if (replies.length) {
       const options = readOptions(on, { cwd: dir });
-      let states = await readCodexWakeStates(this.io.exec, options).catch(() => null);
-      if (!this.fixedRoots && states && Object.values(states).some((state) => state.reason === "busy")) {
-        states = await readCodexWakeStates(this.io.exec, options, true).catch(() => states);
-      }
+      const states = await readCodexWakeStates(this.io.exec, options).catch(() => null);
+      const waiting = [];
       for (const item of replies) {
         const state = states?.[item.path];
         const details = item.status === PENDING;
         if (state?.session_id === item.sessionId && state.kind === (details ? "details" : "decision")
-          && state.details_request === (details ? item.detailsRequest : "")) item.wakeState = state;
+          && state.details_request === (details ? item.detailsRequest : "")) {
+          item.wakeState = state;
+          if (!this.fixedRoots && state.wake === "failed" && state.reason === "busy") waiting.push(item);
+        }
+      }
+      for (const item of waiting) {
+        // Each delivery uses exec's normal deadline, independent of the short remote read timeout.
+        const result = await retryCodexWake(this.io.exec, item, true).catch(() => null);
+        if (result && result.kind === item.wakeState.kind) {
+          item.wakeState = { ...item.wakeState, ...result, reason: result.reason };
+        }
       }
     }
     return { items, found: true };

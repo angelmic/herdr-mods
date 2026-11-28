@@ -163,11 +163,16 @@ for (const [on, language, details] of [[null, "en", false], ["worker", "zh-TW", 
         assert.equal(options.on, on);
         assert.equal(options.cwd, dir);
         calls.push(action);
-        if (["wake-states", "retry-busy"].includes(action)) return ok(JSON.stringify({ [path]: state }));
+        if (action === "wake-states") return ok(JSON.stringify({ [path]: state }));
         const data = JSON.parse(args[4]);
         assert.equal(data.session_id, session);
         if (action === "locate-session") return ok(JSON.stringify(located));
         assert.equal(data.path, path);
+        if (action === "retry-busy") {
+          assert.equal(options.timeout, undefined, "deliveries use the normal exec timeout, including on remote machines");
+          assert.equal(data.wake_id, state.wake_id);
+          return ok(JSON.stringify({ kind, wake: "failed", reason: "busy" }));
+        }
         if (action === "record") {
           assert.equal(data.decision, selected);
           contents = details ? card("pending", "details_request: request-1\n") : card("decided", "decision: Approve\n");

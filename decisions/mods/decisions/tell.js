@@ -20,9 +20,9 @@ export async function recordCodex(exec, item, decision, note) {
   return JSON.parse(response);
 }
 
-export async function retryCodexWake(exec, item) {
+export async function retryCodexWake(exec, item, auto = false) {
   const { kind, details_request, wake_id } = item.wakeState;
-  const response = await codexGuard(exec, "retry-wake", { on: item.on ?? null, cwd: cardFolder(item) }, {
+  const response = await codexGuard(exec, auto ? "retry-busy" : "retry-wake", { on: item.on ?? null, cwd: cardFolder(item) }, {
     path: item.path, session_id: item.sessionId, kind, details_request, wake_id,
   });
   return JSON.parse(response);
@@ -35,8 +35,8 @@ export async function locateCodex(exec, item) {
   return /^t[0-9a-z]+$/.test(route?.terminal ?? "") && /^(verified|[0-9]+@[0-9]+)$/.test(route.binding) ? route : null;
 }
 
-export async function readCodexWakeStates(exec, options, retryBusy = false) {
-  return JSON.parse(await codexGuard(exec, retryBusy ? "retry-busy" : "wake-states", options));
+export async function readCodexWakeStates(exec, options) {
+  return JSON.parse(await codexGuard(exec, "wake-states", options));
 }
 
 const cardFolder = ({ path }) => path.slice(0, path.lastIndexOf("/"));
