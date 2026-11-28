@@ -28,8 +28,15 @@ export async function retryCodexWake(exec, item) {
   return JSON.parse(response);
 }
 
-export async function readCodexWakeStates(exec, options) {
-  return JSON.parse(await codexGuard(exec, "wake-states", options));
+export async function locateCodex(exec, item) {
+  const route = JSON.parse(await codexGuard(exec, "locate-session", { on: item.on ?? null, cwd: cardFolder(item) }, {
+    session_id: item.sessionId,
+  }));
+  return /^t[0-9a-z]+$/.test(route?.terminal ?? "") && /^(verified|[0-9]+@[0-9]+)$/.test(route.binding) ? route : null;
+}
+
+export async function readCodexWakeStates(exec, options, retryBusy = false) {
+  return JSON.parse(await codexGuard(exec, retryBusy ? "retry-busy" : "wake-states", options));
 }
 
 const cardFolder = ({ path }) => path.slice(0, path.lastIndexOf("/"));

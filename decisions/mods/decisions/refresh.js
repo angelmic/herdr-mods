@@ -201,7 +201,11 @@ export class Refresher {
     const replies = items.filter((item) => item.source === CODEX &&
       (item.status === DECIDED || (item.status === PENDING && item.detailsPending)));
     if (replies.length) {
-      const states = await readCodexWakeStates(this.io.exec, readOptions(on, { cwd: dir })).catch(() => null);
+      const options = readOptions(on, { cwd: dir });
+      let states = await readCodexWakeStates(this.io.exec, options).catch(() => null);
+      if (!this.fixedRoots && states && Object.values(states).some((state) => state.reason === "busy")) {
+        states = await readCodexWakeStates(this.io.exec, options, true).catch(() => states);
+      }
       for (const item of replies) {
         const state = states?.[item.path];
         const details = item.status === PENDING;

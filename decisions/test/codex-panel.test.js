@@ -137,13 +137,15 @@ for (const [on, language, details] of [[null, "en", false], ["worker", "zh-TW", 
     const kind = details ? "details" : "decision";
     const card = (status = "pending", extra = "") => `---\ntitle: Approve the change?\nsource: codex\nstatus: ${status}\n`
       + `session_id: ${session}\noptions: ["Approve", "${choice}"]\n${extra}---\nReview the change.\n`;
-    let contents = card(), state;
+    let contents = card("pending", "requester: t194\n"), state, located = { terminal: "t1bv", binding: "verified" };
+    const focusedTerminals = [];
     const calls = [], jobs = [];
     const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
     Object.assign(runtime, {
       div: uiElement, h_flex: uiElement, v_flex: uiElement,
       panes: () => [{ pane: on ? `${on}/p1` : "p1", cwd: "/repo" }],
       spaces: () => [], machines: () => on ? [{ name: on, layout: "ready" }] : [],
+      run: (name, args) => { assert.equal(name, "agent.focus"); focusedTerminals.push(args.terminal); },
       props: () => ({ lang: language }), theme: () => ({}), focused: () => null, layout: () => null,
       checking: () => true, notify: () => {}, setBadge: () => {},
       watchFolder: () => { throw new Error("watcher not used by the test"); },
@@ -161,10 +163,11 @@ for (const [on, language, details] of [[null, "en", false], ["worker", "zh-TW", 
         assert.equal(options.on, on);
         assert.equal(options.cwd, dir);
         calls.push(action);
-        if (action === "wake-states") return ok(JSON.stringify({ [path]: state }));
+        if (["wake-states", "retry-busy"].includes(action)) return ok(JSON.stringify({ [path]: state }));
         const data = JSON.parse(args[4]);
-        assert.equal(data.path, path);
         assert.equal(data.session_id, session);
+        if (action === "locate-session") return ok(JSON.stringify(located));
+        assert.equal(data.path, path);
         if (action === "record") {
           assert.equal(data.decision, selected);
           contents = details ? card("pending", "details_request: request-1\n") : card("decided", "decision: Approve\n");
@@ -192,13 +195,37 @@ for (const [on, language, details] of [[null, "en", false], ["worker", "zh-TW", 
       typeof node !== "string" && Object.hasOwn(node, "click") && node.nodes.includes(label));
 
     const panel = await start();
+    button(panel, text.goToSession).click({}, cx);
+    await settle();
+    assert.deepEqual(focusedTerminals, [on ? on + "/t1bv" : "t1bv"]);
+    located = { terminal: "t1bv", binding: "123@456" };
+    button(panel, text.goToSession).click({}, cx);
+    await settle();
+    assert.equal(focusedTerminals.length, 1);
+    const launchLabel = text.goToLaunchTerminal(on ? on + "/t1bv" : "t1bv");
+    located.binding = "123@457";
+    button(panel, launchLabel).click({}, cx);
+    await settle();
+    assert.equal(focusedTerminals.length, 1);
+    button(panel, launchLabel).click({}, cx);
+    await settle();
+    assert.equal(focusedTerminals.length, 2);
+    located = null;
+    button(panel, text.goToSession).click({}, cx);
+    await settle();
+    assert.equal(focusedTerminals.length, 2);
+    assert.ok(flat(panel.render()).includes(text.sessionNotLocated));
     button(panel, selected).click({}, cx);
     await settle();
     assert.ok(flat(panel.render()).includes(details ? text.codexDetailsQueued : text.codexQueued));
     assert.ok(flat(panel.render()).includes(text.codexWake.failed));
     assert.equal(button(panel, selected), undefined, "the saved reply leaves the card collapsed");
 
+    state = { ...state, reason: "busy" };
     const restarted = await start();
+    assert.ok(calls.includes("retry-busy"));
+    assert.ok(flat(restarted.render()).includes(text.codexWake.busy));
+    assert.ok(flat(restarted.render()).includes((details ? text.cardStatus.details : text.cardStatus.wake).busy));
     const retry = button(restarted, text.codexRetryWake);
     assert.ok(retry);
     retry.click({}, cx);

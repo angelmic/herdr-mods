@@ -167,9 +167,64 @@ class CodexWakeTests(unittest.TestCase):
                 self.server.thread = {**AppServer(self.cwd).thread, **alteration}
                 card = self.card(str(i))
                 self.assertEqual(self.record(card, "rejected")["wake"], "failed")
+                self.assertEqual(self.states()[str(card)].get("reason"),
+                                 "busy" if alteration.get("status") == {"type": "active"} else None)
                 self.assertIn({"path": str(card), "kind": "decision", "decision": "rejected",
                                "note": "private note"}, self.inbox())
         self.assertEqual(self.server.queued, [])
+
+    def test_busy_reply_retries_on_idle_once_and_never_steers_an_active_turn(self):
+        self.server.thread["status"]["type"] = "active"
+        card = self.card()
+        self.assertEqual(self.record(card), {"kind": "decision", "wake": "failed", "reason": "busy"})
+        initial = self.states()[str(card)]
+        self.server.on_queue = lambda _: self.prompt()
+        with patch.object(guard, "connect_daemon", return_value=nullcontext(self.server)):
+            self.assertEqual(guard.wake_states(self.repo, retry_busy=True)[str(card)], initial)
+            self.assertEqual(self.server.queued, [])
+            self.server.thread["status"]["type"] = "idle"
+            for _ in range(2):
+                self.assertEqual(guard.wake_states(self.repo, retry_busy=True)[str(card)]["wake"], "confirmed")
+        self.assertEqual(len(self.server.queued), 1)
+        self.assertEqual(self.server.queued[0]["threadId"], SESSION)
+
+    def test_automatic_retry_skips_a_reply_already_claimed_by_its_owner(self):
+        card = self.card()
+        self.server.thread["status"]["type"] = "active"
+        self.record(card)
+        [reply] = json.loads(self.receiver_cli("receive", "--work").stdout)
+        self.receiver_cli("claim-work", str(card), reply["work"]["key"])
+        self.server.thread["status"]["type"] = "idle"
+        with patch.object(guard, "connect_daemon", return_value=nullcontext(self.server)):
+            guard.wake_states(self.repo, retry_busy=True)
+        self.assertEqual(self.server.queued, [])
+
+    def test_lookup_rechecks_owner_after_final_get_and_refuses_ambiguity(self):
+        def terminal(address):
+            return {"address": address, "state": "live", "foreground": {
+                "argv": ["codex", "--remote", "unix:///tmp/herdr-example/codex.sock"], "pid": 123}}
+        endpoint = Path("/tmp/herdr-example/codex.sock").resolve()
+        rows = [terminal("t1"), terminal("t2")]
+        with patch.object(guard, "query_herdr", side_effect=lambda cmd, arg:
+                          {"terminals": rows} if cmd == "ls" else terminal(arg)):
+            with patch.object(guard, "standalone_endpoints", return_value=[endpoint]):
+                self.assertIsNone(guard.locate_session(self.cwd, SESSION))
+            rows.pop()
+            with patch.object(guard, "standalone_endpoints", side_effect=[[endpoint], []]):
+                self.assertIsNone(guard.locate_session(self.cwd, SESSION))
+            with patch.object(guard, "standalone_endpoints", return_value=[endpoint]):
+                self.assertEqual(guard.locate_session(self.cwd, SESSION), {"terminal": "t1", "binding": "verified"})
+
+    def test_bare_resume_is_only_a_launch_candidate_and_ended_owner_is_excluded(self):
+        term = {"state": "live", "foreground": {"pid": 7, "argv": ["codex", "resume", SESSION]}}
+        with patch.object(guard, "process_stamp", return_value="7@123"):
+            self.assertEqual(guard.terminal_route(term, SESSION, set()), "7@123")
+            term["labels"] = {"resume.agent": "7@123", "resume.session": SESSION, "resume.harness": "codex"}
+            self.assertEqual(guard.terminal_route(term, SESSION, set()), "verified")
+            term["labels"]["resume.ended"] = f"{SESSION}:7:other"
+            self.assertIsNone(guard.terminal_route(term, SESSION, set()))
+            term["labels"]["resume.session"] = OTHER_SESSION
+            self.assertIsNone(guard.terminal_route(term, SESSION, set()))
 
     def test_explicit_rejection_differs_from_lost_ack_and_neither_is_retried(self):
         for expected, error in (

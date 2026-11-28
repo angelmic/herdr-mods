@@ -68,7 +68,10 @@ session.
   pending count, which keeps an offline machine's last read.
 - Buttons: one per entry in the file's `options`, or "Approve" when there are none, plus "Reject…"
   and "+ Note". Claude Code cards offer "Go to session" (`agent.focus` on the requester's full
-  address). Codex cards show their originating session ID.
+  address). Codex cards resolve the full session ID on the card's machine at click time.
+  A unique live launcher binding or current process-bound session record opens the terminal.
+  A bare `codex resume <id>` invocation identifies its launch terminal only. The panel
+  labels that terminal separately and rechecks its process before opening it on a second click.
 - "Reject…" swaps the buttons for a focused reason field with "Send rejection" and "Cancel"; Enter submits.
 - Deciding records `status: decided`, `decision` (the option text, `approved` or `rejected`), `note`
   and `decided_at`. A hand-written card on this machine uses `writeTextFile`, falling back to
@@ -84,7 +87,10 @@ session.
   the recorded working directory or, for legacy cards, the owning Git checkout. The original
   thread's prompt hook writes a receipt per saved reply it reads on that marker. The usual panel
   refresh reads wake states once per project with saved Codex replies. An unconfirmed wake stays
-  unconfirmed until the hook writes its receipt.
+  unconfirmed until the hook writes its receipt. When the verified thread is busy, the reply
+  is saved and the main panel checks again on refresh. It retries only after the thread
+  becomes idle, using the same attempt comparison as a manual retry. Read-only fixed-root
+  views do not trigger delivery.
   An explanation has a request ID and keeps `status: pending`. The original session reads replies
   via `UserPromptSubmit` or `receive`. It acknowledges an explanation after handling it and
   archives final decisions in `.decisions/done/`.
