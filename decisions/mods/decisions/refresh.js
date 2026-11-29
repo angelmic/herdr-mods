@@ -205,14 +205,14 @@ export class Refresher {
     if (replies.length) {
       const options = readOptions(on, { cwd: dir });
       const states = await readCodexWakeStates(this.io.exec, options).catch(() => null);
-      // A temporary guard outage cannot undo an observed claim for the same final reply.
-      const previousClaims = new Map(states ? [] : (previousItems ?? [])
+      // An outage or concurrent archive can omit a previously observed claim.
+      const previousClaims = new Map((previousItems ?? [])
         .filter((item) => item.wakeState?.work === "claimed").map((item) => [item.path, item]));
       const waiting = [];
       for (const item of replies) {
         const previous = previousClaims.get(item.path);
-        const state = previous && previous.decision === item.decision && previous.note === item.note
-          ? previous.wakeState : states?.[item.path];
+        const state = states?.[item.path] ?? (previous && previous.decision === item.decision && previous.note === item.note
+          ? previous.wakeState : undefined);
         const details = item.status === PENDING;
         if (state?.session_id === item.sessionId && state.kind === (details ? "details" : "decision")
           && state.details_request === (details ? item.detailsRequest : "")) {

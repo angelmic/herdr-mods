@@ -398,6 +398,9 @@ test("answered cards leave the action list across spaces, refreshes and archivin
   await refresh();
   assert.equal(cardHeader(unclaimed), undefined);
   assert.equal(toggle().accessibility_label, "Answered (3)");
+  unclaimed.state = undefined; // Archived between reading the card and querying wake-states.
+  await refresh();
+  assert.equal(cardHeader(unclaimed), undefined);
   guardOffline = true;
   await refresh();
   assert.equal(cardHeader(unclaimed), undefined);
