@@ -127,9 +127,11 @@ The panel shows whether the reply was saved and whether its original session rec
 **Retry Codex notification** sends the saved reply's notification after a definite failure or
 when a legacy card has no prior attempt. If the panel is waiting for confirmation, a later
 receipt updates the card when the panel refreshes. **Copy prompt to check for replies in Codex**
-gives you a prompt to submit in the session shown on the card.
+gives you a prompt to submit in the session shown on the card. If the panel reports **Session not loaded**, open or resume that session and paste the prompt there.
 The reply stays on the card until its session handles it. Selecting **Explain the question
 and options** or **詳細解釋問題與選項** requests an explanation and keeps the approval pending.
+
+The main list keeps pending decisions, explanation requests and replies that need attention visible. The red **Pending** tag marks a decision awaiting your answer. Expand **Answered** to see delivered decisions and work the original session has claimed. A matching claim takes precedence over an earlier notification failure. A card leaves the list after the original session archives it and the panel reads the project again.
 
 ### Native Codex questions
 

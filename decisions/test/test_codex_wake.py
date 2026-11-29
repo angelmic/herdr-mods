@@ -141,9 +141,10 @@ class CodexWakeTests(unittest.TestCase):
             self.assertEqual(guard.codex_inbox(self.repo, OTHER_SESSION), [])
             self.assertIn(payload["clientUserMessageId"], card.read_text())
             self.assertIn("private note", self.prompt())
-            archived = card.parent / "done" / card.name
-            archived.parent.mkdir()
-            card.rename(archived)
+            [reply] = json.loads(self.receiver_cli("receive", "--work").stdout)
+            key = reply["work"]["key"]
+            self.assertEqual(json.loads(self.receiver_cli("claim-work", str(card), key).stdout)["status"], "start")
+            self.assertEqual(json.loads(self.receiver_cli("complete-work", str(card), key).stdout)["status"], "archived")
 
         self.server.on_queue = after_send
         self.assertEqual(self.record(card), {"kind": "decision", "wake": "confirmed"})
@@ -157,21 +158,39 @@ class CodexWakeTests(unittest.TestCase):
         self.assertEqual(wake["input"], [{"type": "text", "text": "[herdr:decisions:inbox]", "text_elements": []}])
 
     def test_misbound_or_busy_targets_keep_rejection_in_the_inbox_without_sending(self):
-        for i, alteration in enumerate((
-            {"id": OTHER_SESSION}, {"cwd": str(self.repo)}, {"status": {"type": "active"}},
-            {"status": {"type": "notLoaded"}},
-            {"environments": [{"environmentId": "remote", "cwd": str(self.cwd)}]},
-            {"environments": [{"environmentId": "local", "cwd": str(self.repo)}]},
+        for i, (alteration, reason) in enumerate((
+            ({"id": OTHER_SESSION, "status": {"type": "notLoaded"}}, None),
+            ({"cwd": str(self.repo), "status": {"type": "notLoaded"}}, None),
+            ({"status": {"type": "active"}}, "busy"),
+            ({"status": {"type": "notLoaded"}}, "not_loaded"),
+            ({"environments": [{"environmentId": "remote", "cwd": str(self.cwd)}]}, None),
+            ({"environments": [{"environmentId": "local", "cwd": str(self.repo)}]}, None),
         )):
             with self.subTest(alteration=alteration):
                 self.server.thread = {**AppServer(self.cwd).thread, **alteration}
                 card = self.card(str(i))
                 self.assertEqual(self.record(card, "rejected")["wake"], "failed")
-                self.assertEqual(self.states()[str(card)].get("reason"),
-                                 "busy" if alteration.get("status") == {"type": "active"} else None)
+                self.assertEqual(self.states()[str(card)].get("reason"), reason)
                 self.assertIn({"path": str(card), "kind": "decision", "decision": "rejected",
                                "note": "private note"}, self.inbox())
         self.assertEqual(self.server.queued, [])
+
+    def test_unloaded_thread_receipt_skips_automatic_retry_and_allows_manual_retry(self):
+        card = self.card()
+        self.server.thread["status"]["type"] = "notLoaded"
+        failure = {"kind": "decision", "wake": "failed", "reason": "not_loaded"}
+        self.assertEqual(self.record(card), failure)
+        state = self.states()[str(card)]
+        self.assertEqual(state, {**failure, "details_request": "", "session_id": SESSION,
+                                 "wake_id": state["wake_id"], "work": "unclaimed"})
+        self.server.thread["status"]["type"] = "idle"
+        self.server.on_queue = lambda _: self.prompt()
+        with patch.object(guard, "connect_daemon", return_value=nullcontext(self.server)) as connect:
+            self.assertEqual(self.retry(card, state, auto=True), failure)
+            connect.assert_not_called()
+            self.assertEqual(self.retry(card, state), {"kind": "decision", "wake": "confirmed"})
+        self.assertEqual(len(self.server.queued), 1)
+        self.assertNotIn("reason", self.states()[str(card)])
 
     def test_busy_reply_retries_on_idle_once_and_never_steers_an_active_turn(self):
         self.server.thread["status"]["type"] = "active"
@@ -204,16 +223,84 @@ class CodexWakeTests(unittest.TestCase):
             self.retry(card, initial, auto=True)
         self.assertEqual(len(self.server.queued), 1)
 
-    def test_automatic_retry_skips_a_reply_already_claimed_by_its_owner(self):
+    def test_stale_manual_and_automatic_retries_skip_a_claimed_reply(self):
         card = self.card()
         self.server.thread["status"]["type"] = "active"
         self.record(card)
+        observed = self.states()[str(card)]
         [reply] = json.loads(self.receiver_cli("receive", "--work").stdout)
         self.receiver_cli("claim-work", str(card), reply["work"]["key"])
         self.server.thread["status"]["type"] = "idle"
-        with patch.object(guard, "connect_daemon", return_value=nullcontext(self.server)):
-            self.retry(card, self.states()[str(card)], auto=True)
+        with patch.object(guard, "connect_daemon", return_value=nullcontext(self.server)) as connect:
+            self.retry(card, observed)
+            self.retry(card, observed, auto=True)
+        connect.assert_not_called()
         self.assertEqual(self.server.queued, [])
+        self.assertEqual(self.states()[str(card)], {**observed, "work": "claimed"})
+        card.write_text(card.read_text().replace('note: "private note"', 'note: "edited after claim"'))
+        self.assertEqual(self.states()[str(card)], {**observed, "work": "blocked"})
+        with patch.object(guard, "connect_daemon", return_value=nullcontext(self.server)) as connect:
+            self.retry(card, observed)
+            self.retry(card, observed, auto=True)
+        connect.assert_not_called()
+        self.assertEqual(self.server.queued, [])
+
+    def test_wake_confirmation_does_not_claim_or_archive_and_mismatched_claim_is_blocked(self):
+        card = self.card()
+        self.server.on_queue = lambda _: self.prompt()
+        self.assertEqual(self.record(card)["wake"], "confirmed")
+        state = self.states()[str(card)]
+        self.assertEqual((state["wake"], state["work"]), ("confirmed", "unclaimed"))
+        [reply] = self.prompt_replies()
+        key = reply["work"]["key"]
+        self.assertEqual(json.loads(self.receiver_cli("claim-work", str(card), key).stdout)["status"], "start")
+        self.assertEqual(self.states()[str(card)], {**state, "work": "claimed"})
+        card.write_text(card.read_text().replace('note: "private note"', 'note: "edited after claim"'))
+        self.assertEqual(self.states()[str(card)], {**state, "work": "blocked"})
+        self.assertEqual(self.prompt_replies()[0]["work"]["status"], "blocked")
+        self.assertFalse((card.parent / "done" / card.name).exists())
+
+    def test_retry_in_preflight_skips_a_reply_claimed_by_manual_receive(self):
+        for auto in (False, True):
+            with self.subTest(auto=auto):
+                self.server.thread["status"]["type"] = "active"
+                card = self.card(str(auto))
+                self.assertEqual(self.record(card)["wake"], "failed")
+                state = self.states()[str(card)]
+                replies = json.loads(self.receiver_cli("receive", "--work").stdout)
+                reply = next(reply for reply in replies if reply["path"] == str(card))
+                queued = list(self.server.queued)
+                self.server.thread["status"]["type"] = "idle"
+
+                def connect():
+                    self.receiver_cli("claim-work", str(card), reply["work"]["key"])
+                    return nullcontext(self.server)
+
+                with patch.object(guard, "connect_daemon", side_effect=connect):
+                    self.assertEqual(self.retry(card, state, auto=auto)["wake"], "failed")
+                self.assertEqual(self.server.queued, queued)
+
+    def test_queued_wake_after_manual_completion_does_not_replay_the_decision(self):
+        card = self.card()
+        self.assertEqual(self.record(card)["wake"], "unknown")
+        state = self.states()[str(card)]
+        [reply] = json.loads(self.receiver_cli("receive", "--work").stdout)
+        key = reply["work"]["key"]
+        self.assertEqual(json.loads(self.receiver_cli("claim-work", str(card), key).stdout)["status"], "start")
+        original = card.read_bytes()
+        archived = card.parent / "done" / card.name
+        closed = json.loads(self.receiver_cli("complete-work", str(card), key).stdout)
+        self.assertEqual((closed["path"], closed["key"], closed["status"]), (str(archived), key, "archived"))
+        for path in (str(card), archived):
+            self.assertEqual(json.loads(self.receiver_cli("complete-work", path, key).stdout), closed)
+        self.assertEqual(archived.read_bytes(), original)
+        self.assertEqual(self.prompt(), "")
+        self.assertEqual(json.loads(self.receiver_cli("receive", "--work").stdout), [])
+        self.assertEqual(self.states(), {})
+        for auto in (False, True):
+            with self.assertRaisesRegex(ValueError, "the decision card is no longer active"):
+                self.retry(card, state, auto=auto)
+        self.assertEqual(len(self.server.queued), 1)
 
     def test_lookup_rechecks_owner_after_final_get_and_refuses_ambiguity(self):
         def terminal(address):
@@ -575,6 +662,7 @@ if phase == "after":
         self.server.thread["status"]["type"] = "active"
         self.assertEqual(self.record(card, EXPLAIN, "First note")["wake"], "failed")
         first = self.states()[str(card)]
+        self.assertNotIn("work", first)
         guard.ack_details(self.cwd, str(card), SESSION, first["details_request"])
         self.assertNotIn(str(card), self.states())
         self.assertEqual(self.record(card, EXPLAIN, "Second note", first["details_request"])["wake"], "failed")
@@ -598,12 +686,14 @@ if phase == "after":
         self.assertEqual(self.record(card)["wake"], "failed")
         state = self.states()[str(card)]
         archived = card.parent / "done" / card.name
-        archived.parent.mkdir()
         original = card.read_bytes()
+        [reply] = json.loads(self.receiver_cli("receive", "--work").stdout)
+        key = reply["work"]["key"]
         self.server.thread["status"]["type"] = "idle"
 
         def connect():
-            card.rename(archived)
+            self.receiver_cli("claim-work", str(card), key)
+            self.receiver_cli("complete-work", str(card), key)
             return nullcontext(self.server)
 
         with patch.object(guard, "connect_daemon", side_effect=connect):

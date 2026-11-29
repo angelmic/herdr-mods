@@ -182,6 +182,7 @@ EXPLAIN_OPTIONS = {"詳細解釋問題與選項", "Explain the question and opti
 WAKE_MESSAGE = "[herdr:decisions:inbox]"
 WAKE_TIMEOUT = 5
 WAKE_CONFIRM_TIMEOUT = 2
+WAKE_BLOCK_REASONS = {"active": "busy", "notLoaded": "not_loaded"}
 STANDALONE_RUNTIME = Path("/tmp").resolve()
 STANDALONE_PATH = "/inbox-wake"
 WORK_INSTRUCTIONS = {
@@ -509,10 +510,9 @@ def wake_codex(card, session, session_cwd, wake_id, still_current):
                     or (cwd is not None and reported_cwd.resolve() != cwd)
                     or time.monotonic() >= deadline):
                 return delivery
-            if thread["status"]["type"] == "active":
-                return "busy"
-            if thread["status"]["type"] != "idle":
-                return delivery
+            thread_state = thread["status"]["type"]
+            if thread_state != "idle":
+                return WAKE_BLOCK_REASONS.get(thread_state, delivery)
             if not still_current():
                 return delivery
             # Queueing avoids steering a turn if another client starts one after the idle check.
@@ -604,6 +604,13 @@ def ambiguous_archive(archived):
     return done.is_symlink() or (done.exists() and not done.is_dir()) or archived.is_symlink()
 
 
+def active_work_status(card, key):
+    archived = card.parent / "done" / card.name
+    if card.parent.is_symlink() or ambiguous_archive(archived) or archived.exists():
+        return "blocked"
+    return work_status(card, key)
+
+
 def decision_work(cwd, path, session, key, *, complete=False):
     if not session:
         raise ValueError("decision work requires CODEX_THREAD_ID")
@@ -680,15 +687,21 @@ def reply_wake(card, meta, reply):
 
 def wake_result(card, kind, wake_id, wake):
     state = {"kind": kind, "wake": wake}
-    if wake == "failed" and load_receipt(wake_receipt(card, wake_id, "busy")) == wake_id:
-        state["reason"] = "busy"
+    if wake == "failed":
+        for reason in WAKE_BLOCK_REASONS.values():
+            if load_receipt(wake_receipt(card, wake_id, reason)) == wake_id:
+                state["reason"] = reason
+                break
     return state
 
 
 def reply_state(card, meta, reply):
     wake_id, wake = reply_wake(card, meta, reply)
-    return {**wake_result(card, reply["kind"], wake_id, wake), "details_request": reply.get("request", ""),
-            "session_id": meta["session_id"], "wake_id": wake_id}
+    state = {**wake_result(card, reply["kind"], wake_id, wake), "details_request": reply.get("request", ""),
+             "session_id": meta["session_id"], "wake_id": wake_id}
+    if reply["kind"] == "decision":
+        state["work"] = active_work_status(card, final_work_key(card, meta["session_id"], reply))
+    return state
 
 
 def record_result(kind, card, meta):
@@ -714,12 +727,12 @@ def deliver_wake(card, session, session_cwd, wake_id, reply, *, previous_busy=No
             meta = card_meta(header)
             if not owns_card(meta, session) or saved_reply(card, meta) != reply:
                 return False
+            if reply["kind"] == "decision" and active_work_status(card, final_work_key(card, session, reply)) != "unclaimed":
+                return False
             current = reply_wake(card, meta, reply)
             if previous_busy is None:
                 return current == (wake_id, "unknown")
             if current != (previous_busy, "failed") or (card.parent / "done" / card.name).exists():
-                return False
-            if reply["kind"] == "decision" and work_status(card, final_work_key(card, session, reply)) != "unclaimed":
                 return False
             # Keep the busy attempt eligible until the same verified connection is ready to send.
             reserve_retry(card, meta, reply, wake_id)
@@ -729,10 +742,10 @@ def deliver_wake(card, session, session_cwd, wake_id, reply, *, previous_busy=No
     status = wake_codex(card, session, session_cwd, wake_id, still_current)
     if not reserved:
         return wake_result(card, reply["kind"], previous_busy, wake_status(card, session, previous_busy))
-    if status in {"failed", "busy"}:
+    if status == "failed" or status in WAKE_BLOCK_REASONS.values():
         try:
-            if status == "busy":
-                write_atomic(wake_receipt(card, wake_id, "busy"), json.dumps(wake_id), durable=True)
+            if status != "failed":
+                write_atomic(wake_receipt(card, wake_id, status), json.dumps(wake_id), durable=True)
             write_atomic(wake_receipt(card, wake_id, "failed"), json.dumps(wake_id), durable=True)
         except OSError:
             pass
@@ -766,8 +779,9 @@ def retry_codex(cwd, path, session, kind, request, observed_wake, *, auto=False)
         result = wake_result(card, kind, current, wake)
         if current != observed_wake or wake not in {"saved", "failed"}:
             return result
-        if auto and (result.get("reason") != "busy" or
-                     (kind == "decision" and work_status(card, final_work_key(card, session, reply)) != "unclaimed")):
+        if kind == "decision" and active_work_status(card, final_work_key(card, session, reply)) != "unclaimed":
+            return result
+        if auto and result.get("reason") != "busy":
             return result
         wake_id = str(uuid4())
         if not auto:
@@ -875,10 +889,7 @@ def codex_inbox(root, session, *, wake_cwd=None, work=False):
                 continue
             if work and reply["kind"] == "decision":
                 key = final_work_key(card, session, reply)
-                archived = folder / "done" / card.name
-                status = ("blocked" if symlink or ambiguous_archive(archived) or archived.exists()
-                          else work_status(card, key))
-                replies.append({**reply, "work": work_result(key, status)})
+                replies.append({**reply, "work": work_result(key, active_work_status(card, key))})
             else:
                 replies.append(reply)
             if wake_cwd is not None and meta.get("session_cwd") in {None, "", str(wake_cwd)}:

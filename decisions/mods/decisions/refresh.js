@@ -3,7 +3,7 @@
 
 import { CODEX, DECIDED, PENDING, parse } from "./decision-file.js";
 import { machineOf, placeKey, addressOf, mergeSnapshots } from "./places.js";
-import { readCodexWakeStates, retryCodexWake } from "./tell.js";
+import { canRetryCodexWake, readCodexWakeStates, retryCodexWake } from "./tell.js";
 
 export const DIR = ".decisions";
 // exec waits 30 s by default; a slow machine should not keep its cards that stale.
@@ -212,7 +212,7 @@ export class Refresher {
         if (state?.session_id === item.sessionId && state.kind === (details ? "details" : "decision")
           && state.details_request === (details ? item.detailsRequest : "")) {
           item.wakeState = state;
-          if (!this.fixedRoots && state.wake === "failed" && state.reason === "busy") waiting.push(item);
+          if (!this.fixedRoots && state.wake === "failed" && state.reason === "busy" && canRetryCodexWake(state)) waiting.push(item);
         }
       }
       for (const item of waiting) {

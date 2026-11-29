@@ -10,13 +10,13 @@
 //   roots  project folders to show instead of the open panes' projects; such a
 //          copy is a plain view and leaves notifications and the Dock badge alone
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextView, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, Button, InputState, Input, TextView, Scrollbar, Accordion, AccordionItem, AccordionHeader, AccordionPanel, AccordionTrigger } from "gpui-base";
 import { parse, withMeta, decidedMeta, segments, answerKeys, PENDING, DECIDED, APPROVED, REJECTED, ASKED, CODEX, CODEX_STRUCTURED } from "./decision-file.js";
 import { strings } from "./strings.js";
 import { bySpace } from "./groups.js";
 import { addressOf, requesterLabel, placesOf, newlyPending } from "./places.js";
 import { Refresher, DIR } from "./refresh.js";
-import { answerCodexQuestion, recordCodex, retryCodexWake, locateCodex, tellRequester } from "./tell.js";
+import { answerCodexQuestion, canRetryCodexWake, recordCodex, retryCodexWake, locateCodex, tellRequester } from "./tell.js";
 import { panes, spaces, machines, focused, props, layout, exec, hc, readTextFile, writeTextFile, watchFolder, theme, settings, notify, setBadge, checking, run } from "herdr";
 
 const REFRESH_MS = 15000;
@@ -25,14 +25,23 @@ const OPEN_PX = 340;
 const NARROW_BELOW = 120;
 const MAIN_BLOCK = "main";
 const READING_WIDTH = 860;
+const PENDING_TAG_BG = "#ba2036";
+const PENDING_TAG_FG = "#ffffff";
 
 const isPending = (item) => item.status === PENDING;
-const wakeLabel = (state) => state?.wake === "failed" && state.reason === "busy" ? "busy" : state?.wake;
-const canRetryWake = (item) => ["saved", "failed"].includes(item.wakeState?.wake);
+
+function wakeLabel(state) {
+  const { wake, work, reason } = state ?? {};
+  if (work === "claimed" || work === "blocked") return work;
+  if (wake === "confirmed" && work === "unclaimed") return "unclaimed";
+  if (wake === "failed" && ["busy", "not_loaded"].includes(reason)) return reason;
+  return wake;
+}
 
 export default class Decisions extends View {
-  failedNotifications = new Set();
+  notifications = new Map();
   launchCandidate = null;
+  answeredOpen = false;
 
   init(_props, cx) {
     this.projects = []; this.warnings = []; this.known = false; this.announced = new Set(); this.watching = new Set();
@@ -120,8 +129,7 @@ export default class Decisions extends View {
     if (!item.requester) return this.text.noRequester;
     const message = this.text.sessionMessage({ title: item.title, rejected: decision === REJECTED, label: this.label(decision), note, path: item.path, dir: DIR });
     const failure = await tellRequester(hc, { address: item.requester, label: this.who(item.requester), message }, this.text);
-    if (failure) this.failedNotifications.add(item.key);
-    else this.failedNotifications.delete(item.key);
+    this.notifications.set(item.key, failure ? "failed" : "confirmed");
     return failure;
   }
 
@@ -173,6 +181,7 @@ export default class Decisions extends View {
       try {
         if (asked) {
           this.message = await this.answerDialog(item, decision, note);
+          this.notifications.set(item.key, "confirmed");
           await this.record(item, decision, note).catch(() => null);
         } else if (item.source === CODEX) {
           const result = await recordCodex(exec, item, decision, note);
@@ -225,10 +234,12 @@ export default class Decisions extends View {
   }
 
   retryWake(item, cx) {
-    if (this.busy.has(item.key) || !canRetryWake(item)) return;
+    const current = this.projects.flatMap((project) => project.items).find((candidate) => candidate.key === item.key);
+    if (this.busy.has(item.key) || !canRetryCodexWake(current?.wakeState)
+      || current.wakeState.wake_id !== item.wakeState?.wake_id) return;
     this.busy.add(item.key);
     cx.spawn(async (cx) => {
-      try { this.message = this.text.codexWake[wakeLabel(await retryCodexWake(exec, item))]; }
+      try { this.message = this.text.codexWake[wakeLabel(await retryCodexWake(exec, current))]; }
       catch (e) { this.message = this.text.codexRetryFailed(e.message ?? e); }
       finally { this.busy.delete(item.key); this.refresh(cx); cx.notify(); }
     });
@@ -240,8 +251,8 @@ export default class Decisions extends View {
     return v_flex().px(10).pb(8).gap(6)
       .child(div().text_size(11).text_color(t.muted).child(isPending(item) ? text.codexDetailsQueued : text.codexQueued))
       .child(div().text_size(11).text_color(t.muted).child(text.codexWake[wakeLabel(item.wakeState)] ?? text.codexWake.unknown))
-      .when(!isPending(item) && item.wakeState?.wake === "confirmed", (e) => e.child(div().text_size(11).text_color(t.muted).child(text.codexArchiveHint)))
-      .when(canRetryWake(item), (e) => e.child(h_flex().child(
+      .when(this.isAnswered(item), (e) => e.child(div().text_size(11).text_color(t.muted).child(text.codexArchiveHint)))
+      .when(canRetryCodexWake(item.wakeState), (e) => e.child(h_flex().child(
         this.button(`dec-retry-wake-${key}`, busy ? text.working : text.codexRetryWake, t, false, (_e, cx) => this.retryWake(item, cx))
       )));
   }
@@ -309,8 +320,20 @@ export default class Decisions extends View {
       if (item.structuredDelivery === "unconfirmed") return status.wake.unknown;
       if (item.structuredPicked) return status.selected;
     }
-    if (!pending && this.failedNotifications.has(item.key)) return status.wake.failed;
-    return pending ? status.pending : status.wake.saved;
+    return pending ? status.pending : status.wake[this.notifications.get(item.key) ?? "saved"];
+  }
+
+  isAnswered(item) {
+    if (item.source === CODEX) {
+      return item.status === DECIDED && ["claimed", "confirmed", "unclaimed"].includes(wakeLabel(item.wakeState));
+    }
+    if (item.source === CODEX_STRUCTURED && item.status === "canceled") return true;
+    return item.status === DECIDED && (item.source === CODEX_STRUCTURED || this.notifications.get(item.key) === "confirmed");
+  }
+
+  needsDecision(item) {
+    return isPending(item) && !(item.source === CODEX && item.detailsPending)
+      && !(item.source === CODEX_STRUCTURED && (item.structuredDelivery === "unconfirmed" || item.structuredPicked));
   }
 
   card(item, key, t) {
@@ -322,13 +345,15 @@ export default class Decisions extends View {
     const hasCodexReply = codex && (!pending || item.detailsPending);
     const unconfirmed = item.structuredDelivery === "unconfirmed";
     const origin = codex || structured ? text.codexFrom(item.sessionId) : item.requester && text.from(this.who(item.requester));
+    const status = this.cardStatus(item, hasCodexReply), pendingTag = this.needsDecision(item);
     return v_flex().w_full().max_w(READING_WIDTH).flex_none().rounded(8).border_1().border_color(pending ? t.blocked : t.border).bg(t.surface)
-      .child(v_flex().id(`dec-head-${key}`).w_full().px(10).py(8).gap(4).cursor_pointer()
+      .child(Button.new(`dec-head-${key}`).flex().flex_col().items_start().w_full().px(10).py(8).gap(4).cursor_pointer()
+        .accessibility_label(text.cardToggle(item.title, status, open)).tab_index(0).focus((s) => s.bg(t.hover))
         .on_click((_e, cx) => { if (this.toggled.has(item.key)) this.toggled.delete(item.key); else this.toggled.add(item.key); cx.notify(); })
         .child(div().w_full().min_w(0).font_semibold().when(!open, (e) => e.truncate()).child(item.title))
         .child(h_flex().w_full().flex_wrap().items_center().gap(6)
           .child(div().min_w(0).max_w_full().px(6).py(2).rounded(4).text_size(12).font_semibold()
-            .bg(t.solid).text_color(t.solid_foreground).child(this.cardStatus(item, hasCodexReply)))
+            .bg(pendingTag ? PENDING_TAG_BG : t.solid).text_color(pendingTag ? PENDING_TAG_FG : t.solid_foreground).child(status))
           .when(!pending && Boolean(item.decision), (e) => e.child(
             div().min_w(0).max_w(120).truncate().text_size(11).text_color(t.muted).child(this.label(item.decision))))))
       .when(open && this.launchCandidate?.key === item.key, (e) => e.child(div().px(10).child(text.launchTerminalHint)))
@@ -352,9 +377,9 @@ export default class Decisions extends View {
             .children(choices.map((choice, i) => this.button(`dec-yes-${key}-${i}`, busy ? text.working : this.label(choice), t, true, (_e, cx) => this.decide(item, choice, cx))))
             .child(this.button(`dec-no-${key}`, text.reject, t, false, (_e, cx) => this.startReject(item, cx)))
             .when(!this.notes.has(item.key), (e) => e.child(this.button(`dec-addnote-${key}`, text.addNote, t, false, (_e, cx) => this.addNote(item.key, cx)))))))
-        .when(!pending, (e) => e.child(div().text_size(11).text_color(t.muted).child(text.decidedLine(this.label(item.decision), item.note))))
+        .when(!pending && Boolean(item.decision), (e) => e.child(div().text_size(11).text_color(t.muted).child(text.decidedLine(this.label(item.decision), item.note))))
         .when(open && this.launchCandidate?.key === item.key, (e) => e.child(div().px(10).child(text.launchTerminalHint)))
-      .when(hasCodexReply, (e) => e
+      .when(hasCodexReply && !this.isAnswered(item), (e) => e
           .child(this.button(`dec-copy-inbox-${key}`, text.codexCopyRetry, t, false, (_e, cx) => {
             cx.write_to_clipboard(text.codexRetryPrompt);
             this.message = text.copied;
@@ -365,6 +390,30 @@ export default class Decisions extends View {
           .when(!pending && !codex && !structured, (e) => e.child(this.button(`dec-again-${key}`, text.notifyAgain, t, false, (_e, cx) => this.resend(item, cx))))))));
   }
 
+  groupCards(groups, t, here, include) {
+    return groups.flatMap((group) => {
+      const items = group.items.filter(include);
+      if (!items.length) return [];
+      return [
+        div().w_full().max_w(READING_WIDTH).flex_none().pt(2).text_size(11).font_semibold().text_color(group.id === here ? t.accent : t.muted).child(group.name),
+        ...items.map((item) => this.card(item, item.key.replace(/[^A-Za-z0-9]/g, "-"), t)),
+      ];
+    });
+  }
+
+  answeredSection(groups, answered, t, here) {
+    const label = this.text.answered(answered.size);
+    const trigger = AccordionTrigger.new("dec-answered-toggle").flex().w_full().items_center().gap(6).px(8).py(5)
+      .rounded(6).border_1().border_color(t.border).text_color(t.foreground).font_semibold().cursor_pointer()
+      .hover((s) => s.bg(t.hover)).focus((s) => s.bg(t.hover)).tab_index(0).accessibility_label(label)
+      .on_change((open, cx) => { this.answeredOpen = open; cx.notify(); })
+      .child(this.answeredOpen ? "▾" : "▸").child(label);
+    const panel = AccordionPanel.new().flex().flex_col().gap(8).pt(8)
+      .when(this.answeredOpen, (e) => e.children(this.groupCards(groups, t, here, (item) => answered.has(item))));
+    return Accordion.new("dec-answered").w_full().max_w(READING_WIDTH).flex_none()
+      .child(AccordionItem.new().open(this.answeredOpen).header(AccordionHeader.new(trigger)).panel(panel));
+  }
+
   render() {
     const zoomed = this.zoomed(), text = this.text;
     const t = theme(), here = focused()?.space;
@@ -372,6 +421,7 @@ export default class Decisions extends View {
     const pending = groups.reduce((n, group) => n + group.pending, 0);
     const shown = groups.filter((group) => group.id === this.tab);
     const listed = shown.length ? shown : groups;
+    const answered = new Set(listed.flatMap((group) => group.items.filter((item) => this.isAnswered(item))));
     const pick = (id) => (_e, cx) => { this.tab = id; cx.notify(); };
     const lines = [...this.warnings, this.message].filter(Boolean);
     const root = v_flex().id("decisions").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border)
@@ -385,7 +435,7 @@ export default class Decisions extends View {
     return root
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().child(text.title))
-        .child(div().px(6).py(1).rounded(4).text_size(10).font_semibold().bg(pending ? t.blocked : t.raised).text_color(pending ? t.background : t.muted).child(String(pending)))
+        .child(div().id("dec-pending-count").px(6).py(1).rounded(4).text_size(10).font_semibold().bg(pending ? t.blocked : t.raised).text_color(pending ? t.background : t.muted).child(String(pending)))
         .child(div().flex_1())
         .child(div().id("dec-zoom").px(6).py(2).rounded(5).text_size(12).text_color(zoomed ? t.accent : t.muted).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.toggleZoom()).child(zoomed ? text.restore : text.expand))
         .child(div().id("dec-fold").px(6).py(2).rounded(5).text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.resize(RAIL_PX)).child("»")))
@@ -394,10 +444,9 @@ export default class Decisions extends View {
         .children(groups.map((group, g) => this.tabChip(`dec-tab-${g}`, group.name, group.pending, Boolean(shown.length) && group.id === this.tab, group.id === here, t, pick(group.id))))))
       .child(div().flex_1().min_h(0).relative()
         .child(v_flex().id("dec-list").absolute().inset_0().overflow_y_scroll().p(10).gap(8).when(zoomed, (e) => e.items_center())
-          .children(listed.flatMap((group) => [
-            div().w_full().max_w(READING_WIDTH).flex_none().pt(2).text_size(11).font_semibold().text_color(group.id === here ? t.accent : t.muted).child(group.name),
-            ...group.items.map((item) => this.card(item, item.key.replace(/[^A-Za-z0-9]/g, "-"), t)),
-          ]))
+          .children(this.groupCards(listed, t, here, (item) => this.needsDecision(item)))
+          .children(this.groupCards(listed, t, here, (item) => !this.needsDecision(item) && !answered.has(item)))
+          .when(answered.size > 0, (e) => e.child(this.answeredSection(listed, answered, t, here)))
           .when(!groups.length, (e) => e.child(div().p(4).text_color(t.dim).child(this.known ? text.empty(DIR) : text.loading))))
         .child(Scrollbar.vertical("dec-list").absolute().inset_0()))
       .when(lines.length > 0, (e) => e.child(v_flex().flex_none().px(12).py(8).gap(2).border_t(1).border_color(t.border).text_size(11).text_color(t.blocked)

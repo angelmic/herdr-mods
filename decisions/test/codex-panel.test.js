@@ -11,6 +11,12 @@ const runtimeImports = {
     export const TextView = { markdown: (_, text) => runtime.div().child(text) };
     export const Scrollbar = { vertical: () => runtime.div() };
     export const InputState = {}, Input = {};
+    export const Button = { new: (id) => runtime.div().id(id) };
+    export const Accordion = { new: (id) => runtime.div().id(id) };
+    export const AccordionItem = { new: () => runtime.div() };
+    export const AccordionHeader = { new: (trigger) => runtime.div().child(trigger) };
+    export const AccordionPanel = { new: () => runtime.div() };
+    export const AccordionTrigger = { new: (id) => runtime.div().id(id) };
   `,
   herdr: "",
 };
@@ -37,12 +43,13 @@ function uiElement() {
     get(target, key) {
       if (key in target) return target[key];
       return (...args) => {
-        if (key === "child") node.nodes.push(args[0]);
+        if (key === "child" || key === "header" || (key === "panel" && node.open)) node.nodes.push(args[0]);
         if (key === "children") node.nodes.push(...args[0]);
         if (key === "when" && args[0]) args[1](builder);
         if (key === "id") node.elementId = args[0];
         if (key === "on_click") node.click = args[0];
-        if (["bg", "text_color", "w_full", "flex_wrap", "truncate"].includes(key)) node[key] = args.length ? args[0] : true;
+        if (key === "on_change") node.change = args[0];
+        if (["bg", "text_color", "w_full", "flex_wrap", "truncate", "open", "accessibility_label", "tab_index"].includes(key)) node[key] = args.length ? args[0] : true;
         return builder;
       };
     },
@@ -56,6 +63,8 @@ function flat(node) {
 }
 
 const element = (tree, id) => flat(tree).find((node) => node.elementId === id);
+const button = (tree, label) => flat(tree).find((node) =>
+  typeof node !== "string" && Object.hasOwn(node, "click") && node.nodes.includes(label));
 
 const runtime = {};
 globalThis[fixture] = runtime;
@@ -95,7 +104,7 @@ for (const [language, labelIndex] of [["en", 3], ["zh-TW", 4]]) {
     panel.busy = new Set();
     panel.notes = new Map();
     panel.rejecting = new Set();
-    const theme = { solid: "#ffffff", solid_foreground: "#111111" };
+    const theme = { solid: "#ffffff", solid_foreground: "#111111", blocked: "#f06070", background: "#292929" };
     const title = "A long decision title that needs all of the available width";
     const body = "Review the full decision here.";
     for (const status of statuses) {
@@ -115,8 +124,10 @@ for (const [language, labelIndex] of [["en", 3], ["zh-TW", 4]]) {
         assert.equal(statusRow.flex_wrap, true);
         const [tag] = statusRow.nodes;
         assert.deepEqual(tag.nodes, [status[labelIndex]], `${source} ${fields} ${wake}`);
-        assert.equal(tag.bg, theme.solid);
-        assert.equal(tag.text_color, theme.solid_foreground);
+        const pendingTag = status[labelIndex] === panel.text.cardStatus.pending;
+        assert.equal(tag.bg, pendingTag ? "#ba2036" : theme.solid);
+        assert.equal(tag.text_color, pendingTag ? "#ffffff" : theme.solid_foreground);
+        assert.equal(header.accessibility_label, panel.text.cardToggle(title, status[labelIndex], open));
         assert.equal(flat(card).includes(body), open);
         header.click({}, { notify() {} });
         open = !open;
@@ -243,6 +254,7 @@ for (const [on, language, details] of [[null, "en", false], ["worker", "zh-TW", 
     state = { ...state, wake: "confirmed" };
     restarted.refresh(cx);
     await settle();
+    if (!details) element(restarted.render(), "dec-answered-toggle").change(true, cx);
     assert.ok(flat(restarted.render()).includes(text.codexWake.confirmed));
     assert.equal(flat(restarted.render()).includes(text.codexArchiveHint), !details);
     assert.equal(button(restarted, text.codexRetryWake), undefined);
@@ -262,6 +274,123 @@ for (const [on, language, details] of [[null, "en", false], ["worker", "zh-TW", 
   });
 }
 
+test("answered cards leave the action list across spaces, refreshes and archiving", async () => {
+  const session = "019b0000-0000-7000-8000-000000000001";
+  const cards = [];
+  const add = (on, title, source, status, fields = "", state) => {
+    const cwd = on ? "/beta" : "/alpha";
+    const path = `${cwd}/.decisions/${String(cards.length).padStart(2, "0")}.md`;
+    const contents = `---\ntitle: ${title}\nstatus: ${status}\nsource: ${source}\nsession_id: ${session}\n${fields}---\nBody of ${title}.`;
+    const card = { on, path, cwd, title, contents, state };
+    cards.push(card);
+    return card;
+  };
+  const final = (wake, extra) => ({ session_id: session, kind: "decision", details_request: "", wake_id: "wake", wake, ...extra });
+  const legacy = add(null, "Legacy delivery", "codex", "decided", "decision: One\n", final("confirmed"));
+  const unclaimed = add(null, "Delivered, awaiting claim", "codex", "decided", "decision: Two\n", final("confirmed", { work: "unclaimed" }));
+  const unknown = add(null, "Unknown receipt", "codex", "decided", "", final("unknown", { work: "unclaimed" }));
+  const blocked = add(null, "Blocked receipt", "codex", "decided", "", final("failed", { work: "blocked", reason: "busy" }));
+  const notLoaded = add(null, "Unloaded thread", "codex", "decided", "", final("failed", { work: "unclaimed", reason: "not_loaded" }));
+  const structured = add(null, "Submitted form", "codex-structured", "decided", "decision: Form answer\n");
+  const canceled = add(null, "Canceled form", "codex-structured", "canceled");
+  const handwritten = add(null, "Stored handwritten reply", "", "decided", "requester: t1\ndecision: Yes\n");
+  const remote = add("other", "Remote decision", "codex", "decided", "decision: Approved remotely\n", final("failed", { reason: "busy", work: "unclaimed" }));
+  const pending = add("other", "Another pending question", "codex", "pending", 'options: ["Yes, please"]\n');
+  const details = add("other", "Pending explanation", "codex", "pending", "details_request: current\n", {
+    ...final("confirmed"), kind: "details", details_request: "current",
+  });
+  const text = strings("en"), commands = [], jobs = [];
+  const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+  Object.assign(runtime, {
+    div: uiElement, h_flex: uiElement, v_flex: uiElement,
+    panes: () => [{ pane: "p1", tab: "tab-a", cwd: "/alpha", terminal: "t1" }, { pane: "other/p2", tab: "tab-b", cwd: "/beta" }],
+    spaces: () => [{ id: "a", name: "Local space", tabs: [{ id: "tab-a" }] }, { id: "b", name: "Remote space", tabs: [{ id: "tab-b" }] }],
+    machines: () => [{ name: "other", layout: "ready" }],
+    props: () => ({ lang: "en" }), theme: () => ({}), focused: () => null, layout: () => null,
+    checking: () => true, notify: () => {}, setBadge: () => {},
+    watchFolder: () => { throw new Error("watcher not used by the test"); },
+    readTextFile: async (path, { on }) => cards.find((card) => card.on === on && card.path === path)?.contents,
+    exec: async (command, args, { on, cwd }) => {
+      const machineCards = cards.filter((card) => card.on === on && card.contents);
+      if (command === "git") return ok(cwd);
+      if (command === "true") return ok();
+      if (command === "find") return ok(machineCards.map((card) => card.path).join("\n"));
+      assert.equal(command, "sh");
+      const action = args[3];
+      if (action === "wake-states") return ok(JSON.stringify(Object.fromEntries(machineCards.map((card) => [card.path, card.state]))));
+      const { path } = JSON.parse(args[4]);
+      commands.push({ action, on, path });
+      assert.equal(action, "retry-busy");
+      return ok(JSON.stringify({ kind: "decision", wake: "failed", reason: "busy" }));
+    },
+  });
+  const cx = { notify() {}, spawn: (fn) => { jobs.push(fn(cx)); } };
+  const panel = new Decisions();
+  panel.init({}, cx);
+  const refresh = async () => {
+    panel.refresh(cx);
+    while (jobs.length) await Promise.all(jobs.splice(0));
+  };
+  const visible = () => flat(panel.render()).filter((node) => cards.some((card) => card.title === node));
+  const headers = (list) => list.map((card) => card.title);
+  const toggle = () => element(panel.render(), "dec-answered-toggle");
+  const count = (id) => element(panel.render(), id).nodes[1].nodes[0];
+  const cardHeader = ({ title }) => flat(panel.render()).find((node) =>
+    Object.hasOwn(node, "elementId") && node.elementId.startsWith("dec-head-") && node.nodes[0].nodes[0] === title);
+
+  await refresh();
+  const active = [pending, unknown, blocked, notLoaded, handwritten, details, remote];
+  const answered = [legacy, unclaimed, structured, canceled];
+  assert.deepEqual(visible(), headers(active));
+  assert.deepEqual(commands, [{ action: "retry-busy", on: "other", path: remote.path }]);
+  assert.deepEqual([count("dec-tab-all"), count("dec-tab-0"), count("dec-tab-1")], ["2", "0", "2"]);
+  assert.deepEqual(element(panel.render(), "dec-pending-count").nodes, ["2"]);
+  assert.equal(toggle().accessibility_label, "Answered (4)");
+  assert.equal(toggle().tab_index, 0);
+  const staleRetry = button(panel.render(), text.codexRetryWake);
+  toggle().change(true, cx);
+  assert.deepEqual(visible(), headers([...active, ...answered]));
+  const rendered = flat(panel.render());
+  assert.ok(rendered.includes("Delivered · awaiting pickup"));
+  assert.ok(rendered.includes("Needs review"));
+  assert.ok(rendered.includes("Session not loaded"));
+  assert.ok(rendered.includes(text.codexWake.not_loaded));
+  assert.ok(rendered.includes(text.cardStatus.details.confirmed));
+  assert.ok(rendered.includes("Yes, please"));
+  assert.equal(rendered.includes(`Body of ${unclaimed.title}.`), false);
+  cardHeader(unclaimed).click({}, cx);
+  assert.ok(flat(panel.render()).includes(`Body of ${unclaimed.title}.`));
+  cardHeader(notLoaded).click({}, cx);
+  const copied = [];
+  button(panel.render(), text.codexCopyRetry).click({}, { ...cx, write_to_clipboard: (value) => copied.push(value) });
+  assert.deepEqual(copied, [text.codexRetryPrompt]);
+
+  remote.state.work = "claimed";
+  await refresh();
+  assert.deepEqual(visible(), headers([...active.slice(0, -1), ...answered, remote]));
+  assert.equal(toggle().accessibility_label, "Answered (5)");
+  assert.ok(flat(panel.render()).includes("Claimed by Codex"));
+  assert.equal(flat(panel.render()).includes(text.codexWake.busy), false);
+  assert.equal(button(panel.render(), text.codexRetryWake), undefined);
+  staleRetry.click({}, cx);
+  while (jobs.length) await Promise.all(jobs.splice(0));
+  assert.deepEqual(commands, [{ action: "retry-busy", on: "other", path: remote.path }]);
+
+  element(panel.render(), "dec-tab-1").click({}, cx);
+  assert.deepEqual(visible(), headers([pending, details, remote]));
+  assert.equal(toggle().accessibility_label, "Answered (1)");
+  toggle().change(false, cx);
+  assert.deepEqual(visible(), headers([pending, details]));
+  remote.contents = null;
+  await refresh();
+  assert.equal(toggle(), undefined);
+  element(panel.render(), "dec-tab-all").click({}, cx);
+  assert.deepEqual(visible(), headers(active.slice(0, -1)));
+  toggle().change(true, cx);
+  assert.deepEqual(visible(), headers([...active.slice(0, -1), ...answered]));
+  assert.ok(flat(panel.render()).includes(`Body of ${unclaimed.title}.`));
+});
+
 test("a handwritten notification failure belongs to its card and clears on retry", async () => {
   const panel = new Decisions();
   panel.text = strings("en");
@@ -272,5 +401,5 @@ test("a handwritten notification failure belongs to its card and clears on retry
   assert.equal(panel.cardStatus({ ...item, key: "second" }, false), "Decision saved");
   runtime.hc = async () => ({ code: 0 });
   await panel.tell(item, "approved", "");
-  assert.equal(panel.cardStatus(item, false), "Decision saved");
+  assert.equal(panel.cardStatus(item, false), "Delivered");
 });

@@ -20,6 +20,11 @@ export async function recordCodex(exec, item, decision, note) {
   return JSON.parse(response);
 }
 
+export function canRetryCodexWake(state) {
+  return ["saved", "failed"].includes(state?.wake)
+    && !["claimed", "blocked"].includes(state.work) && state.reason !== "not_loaded";
+}
+
 export async function retryCodexWake(exec, item, auto = false) {
   const { kind, details_request, wake_id } = item.wakeState;
   const response = await codexGuard(exec, auto ? "retry-busy" : "retry-wake", { on: item.on ?? null, cwd: cardFolder(item) }, {
