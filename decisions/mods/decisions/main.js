@@ -10,7 +10,10 @@
 //   roots  project folders to show instead of the open panes' projects; such a
 //          copy is a plain view and leaves notifications and the Dock badge alone
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, Button, InputState, Input, TextView, Scrollbar, Accordion, AccordionItem, AccordionHeader, AccordionPanel, AccordionTrigger } from "gpui-base";
+import {
+  v_flex, h_flex, Button, InputState, Input, TextView, Scrollbar,
+  Accordion, AccordionItem, AccordionHeader, AccordionPanel, AccordionTrigger,
+} from "gpui-base";
 import { parse, withMeta, decidedMeta, segments, answerKeys, PENDING, DECIDED, APPROVED, REJECTED, ASKED, CODEX, CODEX_STRUCTURED } from "./decision-file.js";
 import { strings } from "./strings.js";
 import { bySpace } from "./groups.js";
@@ -286,9 +289,9 @@ export default class Decisions extends View {
   }
 
   button(id, label, t, primary, onClick) {
-    return h_flex().id(id).min_h(28).px(10).py(4).items_center().rounded(7).border_1().cursor_pointer().text_size(12)
+    return Button.new(id).flex().min_h(28).px(10).py(4).items_center().rounded(7).border_1().cursor_pointer().text_size(12)
       .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
-      .hover((s) => s.opacity(0.85)).on_click(onClick).child(label);
+      .hover((s) => s.opacity(0.85)).focus((s) => s.border_color(t.accent)).tab_index(0).accessibility_label(label).on_click(onClick).child(label);
   }
 
   body(item, key, t) {
@@ -404,8 +407,8 @@ export default class Decisions extends View {
   answeredSection(groups, answered, t, here) {
     const label = this.text.answered(answered.size);
     const trigger = AccordionTrigger.new("dec-answered-toggle").flex().w_full().items_center().gap(6).px(8).py(5)
-      .rounded(6).border_1().border_color(t.border).text_color(t.foreground).font_semibold().cursor_pointer()
-      .hover((s) => s.bg(t.hover)).focus((s) => s.bg(t.hover)).tab_index(0).accessibility_label(label)
+      .rounded(6).border_1().border_color(t.border).bg(t.raised).text_color(t.foreground).font_semibold().cursor_pointer()
+      .tab_index(0).accessibility_label(label)
       .on_change((open, cx) => { this.answeredOpen = open; cx.notify(); })
       .child(this.answeredOpen ? "▾" : "▸").child(label);
     const panel = AccordionPanel.new().flex().flex_col().gap(8).pt(8)

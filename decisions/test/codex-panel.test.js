@@ -345,10 +345,14 @@ test("answered cards leave the action list across spaces, refreshes and archivin
   assert.deepEqual(commands, [{ action: "retry-busy", on: "other", path: remote.path }]);
   assert.deepEqual([count("dec-tab-all"), count("dec-tab-0"), count("dec-tab-1")], ["2", "0", "2"]);
   assert.deepEqual(element(panel.render(), "dec-pending-count").nodes, ["2"]);
+  assert.deepEqual(toggle().nodes, ["▸", "Answered (4)"]);
   assert.equal(toggle().accessibility_label, "Answered (4)");
   assert.equal(toggle().tab_index, 0);
+  assert.equal(element(panel.render(), "dec-answered").nodes[0].open, false);
   const staleRetry = button(panel.render(), text.codexRetryWake);
   toggle().change(true, cx);
+  assert.deepEqual(toggle().nodes, ["▾", "Answered (4)"]);
+  assert.equal(element(panel.render(), "dec-answered").nodes[0].open, true);
   assert.deepEqual(visible(), headers([...active, ...answered]));
   const rendered = flat(panel.render());
   assert.ok(rendered.includes("Delivered · awaiting pickup"));
@@ -398,8 +402,10 @@ test("a handwritten notification failure belongs to its card and clears on retry
   Object.assign(runtime, { panes: () => [], spaces: () => [], hc: async () => ({ code: 1, stderr: "offline" }) });
   await panel.tell(item, "approved", "");
   assert.equal(panel.cardStatus(item, false), "Notification failed");
+  assert.equal(panel.isAnswered(item), false);
   assert.equal(panel.cardStatus({ ...item, key: "second" }, false), "Decision saved");
   runtime.hc = async () => ({ code: 0 });
   await panel.tell(item, "approved", "");
   assert.equal(panel.cardStatus(item, false), "Delivered");
+  assert.equal(panel.isAnswered(item), true);
 });
