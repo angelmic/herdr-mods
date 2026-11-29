@@ -299,6 +299,7 @@ test("answered cards leave the action list across spaces, refreshes and archivin
   const details = add("other", "Pending explanation", "codex", "pending", "details_request: current\n", {
     ...final("confirmed"), kind: "details", details_request: "current",
   });
+  let guardOffline = false;
   const text = strings("en"), commands = [], jobs = [];
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
   Object.assign(runtime, {
@@ -317,6 +318,7 @@ test("answered cards leave the action list across spaces, refreshes and archivin
       if (command === "find") return ok(machineCards.map((card) => card.path).join("\n"));
       assert.equal(command, "sh");
       const action = args[3];
+      if (action === "wake-states" && guardOffline) throw new Error("guard offline");
       if (action === "wake-states") return ok(JSON.stringify(Object.fromEntries(machineCards.map((card) => [card.path, card.state]))));
       const { path } = JSON.parse(args[4]);
       commands.push({ action, on, path });
@@ -371,9 +373,9 @@ test("answered cards leave the action list across spaces, refreshes and archivin
 
   remote.state.work = "claimed";
   await refresh();
-  assert.deepEqual(visible(), headers([...active.slice(0, -1), ...answered, remote]));
-  assert.equal(toggle().accessibility_label, "Answered (5)");
-  assert.ok(flat(panel.render()).includes("Claimed by Codex"));
+  assert.deepEqual(visible(), headers([...active.slice(0, -1), ...answered]));
+  assert.equal(toggle().accessibility_label, "Answered (4)");
+  assert.equal(cardHeader(remote), undefined);
   assert.equal(flat(panel.render()).includes(text.codexWake.busy), false);
   assert.equal(button(panel.render(), text.codexRetryWake), undefined);
   staleRetry.click({}, cx);
@@ -381,18 +383,27 @@ test("answered cards leave the action list across spaces, refreshes and archivin
   assert.deepEqual(commands, [{ action: "retry-busy", on: "other", path: remote.path }]);
 
   element(panel.render(), "dec-tab-1").click({}, cx);
-  assert.deepEqual(visible(), headers([pending, details, remote]));
-  assert.equal(toggle().accessibility_label, "Answered (1)");
-  toggle().change(false, cx);
+  assert.equal(toggle(), undefined);
   assert.deepEqual(visible(), headers([pending, details]));
   remote.contents = null;
   await refresh();
   assert.equal(toggle(), undefined);
   element(panel.render(), "dec-tab-all").click({}, cx);
+  toggle().change(false, cx);
   assert.deepEqual(visible(), headers(active.slice(0, -1)));
   toggle().change(true, cx);
   assert.deepEqual(visible(), headers([...active.slice(0, -1), ...answered]));
   assert.ok(flat(panel.render()).includes(`Body of ${unclaimed.title}.`));
+  unclaimed.state.work = "claimed";
+  await refresh();
+  assert.equal(cardHeader(unclaimed), undefined);
+  assert.equal(toggle().accessibility_label, "Answered (3)");
+  guardOffline = true;
+  await refresh();
+  assert.equal(cardHeader(unclaimed), undefined);
+  unclaimed.contents = unclaimed.contents.replace("decision: Two", "decision: Three");
+  await refresh();
+  assert.ok(cardHeader(unclaimed));
 });
 
 test("a handwritten notification failure belongs to its card and clears on retry", async () => {

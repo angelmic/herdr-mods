@@ -99,7 +99,7 @@ session.
   helper compares the reply and attempt under the folder lock, writes a new attempt before sending,
   and releases the lock before contacting the app-server. "Copy prompt to check for replies in
   Codex" lets the user read the saved reply in the original session.
-- Keep actionable cards ahead of a collapsed, expandable Answered section. Keep pending explanation requests and delivery failures visible. Use the red status color for the pending-decision tag. Show a matching final work claim even when the earlier wake failed. The work remains available for inspection until its owning session archives the card.
+- Keep actionable cards ahead of a collapsed, expandable Answered section. Keep pending explanation requests and delivery failures visible. Use the red status color for the pending-decision tag. Remove cards from every view and count upon a matching final work claim. Preserve the work record until the owning session completes it.
 - A card leaves the panel when the session moves it to `.decisions/done/`.
 - "Expand" hides the tab block and gives the panel its room (content centered, 860 px wide at most);
   "Restore" brings it. Pane zoom (`pane.zoom`) is separate.

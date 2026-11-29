@@ -131,7 +131,7 @@ gives you a prompt to submit in the session shown on the card. If the panel repo
 The reply stays on the card until its session handles it. Selecting **Explain the question
 and options** or **詳細解釋問題與選項** requests an explanation and keeps the approval pending.
 
-The main list keeps pending decisions, explanation requests and replies that need attention visible. The red **Pending** tag marks a decision awaiting your answer. Expand **Answered** to see delivered decisions and work the original session has claimed. A matching claim takes precedence over an earlier notification failure. A card leaves the list after the original session archives it and the panel reads the project again.
+The main list keeps pending decisions, explanation requests and replies that need attention visible. The red **Pending** tag marks a decision awaiting your answer. Expand **Answered** to see delivered replies awaiting pickup. A matching final Codex claim removes the card from all views and counts while preserving the work record until completion.
 
 ### Native Codex questions
 

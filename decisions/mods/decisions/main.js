@@ -328,7 +328,7 @@ export default class Decisions extends View {
 
   isAnswered(item) {
     if (item.source === CODEX) {
-      return item.status === DECIDED && ["claimed", "confirmed", "unclaimed"].includes(wakeLabel(item.wakeState));
+      return item.status === DECIDED && ["confirmed", "unclaimed"].includes(wakeLabel(item.wakeState));
     }
     if (item.source === CODEX_STRUCTURED && item.status === "canceled") return true;
     return item.status === DECIDED && (item.source === CODEX_STRUCTURED || this.notifications.get(item.key) === "confirmed");

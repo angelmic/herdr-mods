@@ -177,7 +177,7 @@ export class Refresher {
     const dir = `${root}/${DIR}`;
     const project = { root: placeKey(on, root), dir, on, name: root.split("/").pop() + (on ? ` @${on}` : "") };
     try {
-      const read = await this.readDir(dir, on);
+      const read = await this.readDir(dir, on, last?.items);
       if (!confirmed && last?.items) {
         const merged = new Map([...last.items, ...read.items].map((i) => [i.key, i]));
         read.items = [...merged.values()].sort((x, y) => (x.path < y.path ? -1 : 1));
@@ -189,7 +189,7 @@ export class Refresher {
   }
 
   // No .decisions folder is a confirmed empty read; any other failure throws.
-  async readDir(dir, on) {
+  async readDir(dir, on, previousItems) {
     const found = await this.io.exec("find", [dir, "-maxdepth", "1", "-type", "f", "-name", "*.md"], readOptions(on));
     if (found.code !== 0) {
       if (/No such file or directory/.test(found.stderr)) return { items: [], found: false };
@@ -205,9 +205,14 @@ export class Refresher {
     if (replies.length) {
       const options = readOptions(on, { cwd: dir });
       const states = await readCodexWakeStates(this.io.exec, options).catch(() => null);
+      // A temporary guard outage cannot undo an observed claim for the same final reply.
+      const previousClaims = new Map(states ? [] : (previousItems ?? [])
+        .filter((item) => item.wakeState?.work === "claimed").map((item) => [item.path, item]));
       const waiting = [];
       for (const item of replies) {
-        const state = states?.[item.path];
+        const previous = previousClaims.get(item.path);
+        const state = previous && previous.decision === item.decision && previous.note === item.note
+          ? previous.wakeState : states?.[item.path];
         const details = item.status === PENDING;
         if (state?.session_id === item.sessionId && state.kind === (details ? "details" : "decision")
           && state.details_request === (details ? item.detailsRequest : "")) {
