@@ -2,8 +2,8 @@
 """Claude Code hook: mirrors each AskUserQuestion onto the decisions panel.
 
 The dialog still shows in the terminal (and in the phone app), and the same questions are written to
-<git root>/.decisions/ so the panel can answer them too: it presses the option's number key in the
-dialog. Register it for three events:
+<git root>/.decisions/ so the panel can answer them too: it presses the option keys in the dialog.
+Register it for three events:
 
   PreToolUse  (matcher AskUserQuestion)  write one pending file per question
   PostToolUse (matcher AskUserQuestion)  record the answers given anywhere, move the files to done/
@@ -92,6 +92,8 @@ def render(question, terminal, now, ask_id, index, count):
         f"requester: {terminal}",
         f"created: {now:%Y-%m-%d %H:%M}",
         "options: " + json.dumps(labels, ensure_ascii=False),
+        "question: " + json.dumps(str(question.get("question") or "").strip(), ensure_ascii=False),
+        *(["multi_select: true"] if question.get("multiSelect") else []),
         f"source: {SOURCE}",
         f"ask_id: {ask_id}",
         f"ask_index: {index}",
@@ -108,7 +110,7 @@ def render(question, terminal, now, ask_id, index, count):
             if option.get("preview"):
                 body += ["", "```", str(option["preview"]).rstrip(), "```", ""]
     if question.get("multiSelect"):
-        body += ["", "可複選：面板只能選一項，其餘寫在備註，或到終端回答。"]
+        body += ["", "可複選：在面板勾選要的選項後按「送出」。"]
     body += ["", "這題也同時顯示在終端（手機）的選擇題，在哪一邊回答都可以。"]
     return "\n".join(head + body) + "\n"
 
@@ -135,10 +137,10 @@ def on_post(event, folder, terminal):
         if meta.get("ask_id") != ask_id:
             continue
         text = path.read_text(encoding="utf-8")
+        index = int(meta.get("ask_index") or 0)
+        question = questions[index - 1].get("question") if 0 < index <= len(questions) else ""
+        answer = answers.get(one_line(question))
         if meta.get("status", "pending") == "pending":
-            index = int(meta.get("ask_index") or 0)
-            question = questions[index - 1].get("question") if 0 < index <= len(questions) else ""
-            answer = answers.get(one_line(question))
             text = with_meta(text, {
                 "status": "decided",
                 "decision": json.dumps(str(answer if answer is not None else "answered in the terminal"), ensure_ascii=False),
@@ -146,6 +148,9 @@ def on_post(event, folder, terminal):
                 "decided_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
             })
             path.write_text(text, encoding="utf-8")
+        elif answer is not None and meta.get("decision") != str(answer):
+            # The panel's keys may not land as intended; the file keeps what Claude received.
+            path.write_text(with_meta(text, {"decision": json.dumps(str(answer), ensure_ascii=False)}), encoding="utf-8")
         archive(path)
 
 
