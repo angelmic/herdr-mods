@@ -14,12 +14,17 @@ class World {
   constructor(fixedRoots = null) {
     this.files = new Map(); this.repos = new Map(); this.panes = []; this.layouts = new Map();
     this.calls = []; this.rules = []; this.offline = new Set(); this.holds = new Map();
+    this.terminals = new Map();
     this.announced = new Set(); this.toasts = []; this.publishes = []; this.waiters = [];
     this.refresher = new Refresher({
       exec: (...call) => this.exec(...call),
       readTextFile: (...call) => this.readTextFile(...call),
       panes: () => this.panes,
       machines: () => [{ name: null, layout: "ready" }, ...[...this.layouts].map(([name, layout]) => ({ name, layout }))],
+      hc: async (args) => {
+        assert.equal(args[0], "get");
+        return this.terminals.get(args[1]);
+      },
     }, fixedRoots);
   }
 
@@ -146,6 +151,131 @@ test("overlapping refreshes publish through the callback that started each machi
   assert.deepEqual(published, [
     ["first", null], ["second", null], ["first", "m5"], ["first", "m5"],
   ]);
+});
+
+const WIN = "win-4090";
+const WIN_PATH = "C:\\Users\\rich\\repo";
+const success = (stdout) => ({ code: 0, stdout, stderr: "" });
+
+function windowsWorld({ native = false } = {}) {
+  const w = new World();
+  const distros = new Map();
+  const wslPane = (distro, args = []) => {
+    w.pane(WIN, WIN_PATH);
+    const pane = w.panes.at(-1);
+    const argv = ["C:\\Windows\\System32\\wsl.exe", "-d", distro, ...args];
+    w.terminals.set(pane.terminal, success(JSON.stringify({
+      address: pane.terminal, state: "live", foreground: { argv },
+    })));
+    return pane;
+  };
+  w.rules.push((command, args, options) => {
+    if (options.on !== WIN) return;
+    if (native && command === "powershell.exe") {
+      assert.equal(options.cwd, WIN_PATH);
+      return success("C:/Users/rich/repo/.decisions/card.md\r\n");
+    }
+    if (native && command !== "wsl.exe") return;
+    assert.equal(command, "wsl.exe", "Windows paths must never reach a native probe or Git read");
+    assert.ok(!("cwd" in options), "Linux cwd is an argument of wsl.exe");
+    const wsl = args[1];
+    const cwd = args[2] === "--cd" ? args[3] : undefined;
+    const [linux, ...linuxArgs] = args.slice(args.indexOf("--exec") + 1);
+    const distro = distros.get(wsl);
+    assert.ok(distro, wsl);
+    if (linux === "python3" && linuxArgs[2] === wsl) {
+      const ids = JSON.parse(linuxArgs[3]);
+      return success(JSON.stringify({ distro: wsl, folders: Object.fromEntries(
+        ids.filter((id) => distro.folders.has(id)).map((id) => [id, distro.folders.get(id)]),
+      ) }));
+    }
+    if (linux === "git") {
+      const root = distro.roots.get(cwd);
+      return root ? success(`${root}\n`) : NOT_A_REPO;
+    }
+    if (linux === "find") {
+      return success([...distro.cards.keys()].filter((path) => path.startsWith(`${linuxArgs[0]}/`)).join("\n"));
+    }
+    const path = linuxArgs.find((arg) => arg.includes("/.decisions/") && arg.endsWith(".md"));
+    if (linux === "python3" && path) return success(JSON.stringify({ text: distro.cards.get(path) }));
+    throw new Error(`Unexpected WSL command: ${linux}`);
+  });
+  return { w, distros, wslPane };
+}
+
+test("WSL uses bound foreground cwd, preserves Linux RPC paths, and keys the same repo path by distro", async () => {
+  const { w, distros, wslPane } = windowsWorld();
+  const ubuntu = wslPane("Ubuntu", ["--cd", "/obsolete-launch-repo"]);
+  const debian = wslPane("Debian");
+  const card = "/repo/.decisions/card.md";
+  const ubuntuFolders = new Map([["t1", "/repo/subdir"]]);
+  distros.set("Ubuntu", {
+    folders: ubuntuFolders, roots: new Map([["/repo/subdir", "/repo"]]), cards: new Map([[card, decision("Ubuntu")]]),
+  });
+  distros.set("Debian", {
+    folders: new Map([["t2", "/repo"]]), roots: new Map([["/repo", "/repo"]]), cards: new Map([[card, decision("Debian")]]),
+  });
+  await w.refresh();
+  const { projects } = w.refresher.snapshot();
+  assert.deepEqual(projects.map((project) => [project.on, project.wsl, project.root, project.items[0].path]), [
+    [WIN, "Ubuntu", placeKey(WIN, "/repo", "Ubuntu"), card],
+    [WIN, "Debian", placeKey(WIN, "/repo", "Debian"), card],
+  ]);
+  assert.deepEqual(projects.map((project) => project.items[0].key),
+    [placeKey(WIN, card, "Ubuntu"), placeKey(WIN, card, "Debian")]);
+  assert.deepEqual([w.refresher.rootForPane(ubuntu), w.refresher.rootForPane(debian)], projects.map((project) => project.root));
+  const item = projects[0].items[0];
+  assert.equal(await w.refresher.verifyWsl(item, { requester: true }), true);
+  assert.equal(await w.refresher.verifyWsl({ ...item, requester: debian.terminal }, { requester: true }), false);
+  ubuntuFolders.set("t1", "/not-a-repo");
+  assert.equal(await w.refresher.verifyWsl(item), false);
+  await w.refresh();
+  assert.equal(w.refresher.rootForPane(ubuntu), null);
+  assert.deepEqual(w.last.titles, ["Debian"]);
+});
+
+test("legacy and unverified Windows panes cannot open a guessed checkout", async () => {
+  const { w, distros, wslPane } = windowsWorld();
+  const missing = wslPane("Ubuntu", ["--cd", "/repo"]);
+  const malformed = wslPane("Ubuntu");
+  const unknown = wslPane("Ubuntu");
+  const noLongerLive = wslPane("Ubuntu");
+  w.terminals.set(malformed.terminal, success("<invalid JSON>"));
+  w.terminals.set(unknown.terminal, success(JSON.stringify({
+    address: unknown.terminal, state: "live", argv: ["wsl.exe", "-d", "Ubuntu"], foreground: { argv: ["powershell.exe"] },
+  })));
+  w.terminals.set(noLongerLive.terminal, success(JSON.stringify({
+    address: noLongerLive.terminal, state: "finished", foreground: { argv: ["wsl.exe", "-d", "Ubuntu"] },
+  })));
+  distros.set("Ubuntu", { folders: new Map(), roots: new Map([["/repo", "/repo"]]), cards: new Map() });
+  await w.refresh();
+  assert.deepEqual(w.last.titles, []);
+  assert.deepEqual(w.panes.map((pane) => w.refresher.rootForPane(pane)), [null, null, null, null]);
+  assert.deepEqual(w.last.warnings.map(({ kind, terminal }) => [kind, terminal]).sort(), [
+    ["wslUnbound", missing.terminal], ["wslUnbound", malformed.terminal], ["wslUnbound", unknown.terminal], ["wslUnbound", noLongerLive.terminal],
+  ]);
+  assert.equal(w.callsOn(WIN, "wsl.exe").length, 1, "only look for the one live WSL terminal binding");
+});
+
+test("verified native and WSL panes on the same Windows host show their own projects", async () => {
+  const { w, distros, wslPane } = windowsWorld({ native: true });
+  w.pane(WIN, WIN_PATH);
+  const native = w.panes[0];
+  w.terminals.set(native.terminal, success(JSON.stringify({
+    address: native.terminal, state: "live", foreground: { argv: ["powershell.exe"] },
+  })));
+  w.repo(WIN, WIN_PATH);
+  w.write(WIN, "C:/Users/rich/repo/.decisions/card.md", decision("PowerShell checkout"));
+  const ubuntu = wslPane("Ubuntu");
+  distros.set("Ubuntu", {
+    folders: new Map([["t2", "/repo"]]), roots: new Map([["/repo", "/repo"]]),
+    cards: new Map([["/repo/.decisions/card.md", decision("Ubuntu checkout")]]),
+  });
+  await w.refresh();
+  assert.deepEqual(w.last.titles, ["PowerShell checkout", "Ubuntu checkout"]);
+  assert.deepEqual([w.refresher.rootForPane(native), w.refresher.rootForPane(ubuntu)],
+    [placeKey(WIN, WIN_PATH), placeKey(WIN, "/repo", "Ubuntu")]);
+  assert.deepEqual(w.last.warnings, []);
 });
 
 test("the first load lasts until every machine it started with has answered once, even with a failure", async () => {
