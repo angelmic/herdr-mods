@@ -128,6 +128,7 @@ The panel shows whether the reply was saved and whether its original session rec
 when a legacy card has no prior attempt. If the panel is waiting for confirmation, a later
 receipt updates the card when the panel refreshes. **Copy prompt to check for replies in Codex**
 gives you a prompt to submit in the session shown on the card. If the panel reports **Session not loaded**, open or resume that session and paste the prompt there.
+If it reports **No session connection**, the decision is saved. Paste the prompt in the original session to collect it. Launch or resume that session through Herdr to establish a connection for future notifications.
 The reply stays on the card until its session handles it. Selecting **Explain the question
 and options** or **詳細解釋問題與選項** requests an explanation and keeps the approval pending.
 
