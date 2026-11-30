@@ -14,8 +14,9 @@ export async function tellRequester(hc, { address, label, message }, text) {
 
 /** Record a reply and request a wake for the original session on the card's machine. */
 export async function recordCodex(exec, item, decision, note) {
-  const response = await codexGuard(exec, "record", cardOptions(item), {
+  const response = await codexGuard(exec, item.wsl === undefined ? "record" : "record-checked", cardOptions(item), {
     path: item.path, session_id: item.sessionId, decision, note, details_request: item.detailsRequest, wake: true,
+    ...wslSnapshot(item),
   });
   if (response === "decision" || response === "details") return { kind: response };
   return JSON.parse(response);
@@ -55,6 +56,14 @@ const cardOptions = (item) => ({
 const run = (exec, command, args, options) => options.wsl === undefined
   ? exec(command, args, options) : wslExec(exec, command, args, options);
 
+function wslSnapshot(item) {
+  if (item.wsl === undefined) return {};
+  if (typeof item.cardDigest !== "string" || !/^[a-f0-9]{64}$/.test(item.cardDigest)) {
+    throw new Error("WSL decision snapshot missing. Refresh and review it again.");
+  }
+  return { expected_digest: item.cardDigest };
+}
+
 async function codexGuard(exec, action, options, data) {
   const args = data === undefined ? [] : [JSON.stringify(data)];
   const result = await run(exec, "sh", ["-c",
@@ -69,9 +78,11 @@ async function codexGuard(exec, action, options, data) {
 export async function answerCodexQuestion(exec, item, choice) {
   const payload = JSON.stringify({
     endpoint: item.structuredSocket, path: item.path, session_id: item.sessionId, choice,
+    ...wslSnapshot(item),
   });
+  const action = item.wsl === undefined ? "answer" : "answer-checked";
   const result = await run(exec, "sh", ["-c",
-    'exec python3 "${CODEX_HOME:-$HOME/.codex}/hooks/codex-structured.py" answer "$1"',
+    `exec python3 "\${CODEX_HOME:-$HOME/.codex}/hooks/codex-structured.py" ${action} "$1"`,
     "decisions", payload,
   ], cardOptions(item));
   if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());

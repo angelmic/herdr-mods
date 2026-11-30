@@ -818,7 +818,7 @@ def wake_states(root):
     return states
 
 
-def record_codex(cwd, path, session, decision, note, observed_request, *, wake=False):
+def record_codex(cwd, path, session, decision, note, observed_request, *, wake=False, expected_digest=None):
     if not all(isinstance(value, str) for value in (path, session, decision, note, observed_request)) or not decision:
         raise ValueError("expected string fields for the Codex reply")
     card = codex_card_path(cwd, path)
@@ -827,8 +827,18 @@ def record_codex(cwd, path, session, decision, note, observed_request, *, wake=F
         # The owner can archive a result while an earlier write is being retried.
         archived = card.parent / "done" / card.name
         try:
-            header, body = card_header(card.read_text(encoding="utf-8"))
+            if expected_digest is None:
+                content = card.read_text(encoding="utf-8")
+            else:
+                with os.fdopen(os.open(card, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
+                    raw = file.read()
+                if hashlib.sha256(raw).hexdigest() != expected_digest:
+                    raise ValueError("The decision changed. Refresh and review it again.")
+                content = raw.decode("utf-8")
+            header, body = card_header(content)
         except FileNotFoundError:
+            if expected_digest is not None:
+                raise ValueError("The decision changed. Refresh and review it again.") from None
             header, body = card_header(archived.read_text(encoding="utf-8"))
             if card_meta(header).get("status") != "decided":
                 raise ValueError("the decision card has already been archived")
@@ -1025,7 +1035,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--codex", action="store_true", help="read a Codex Stop event")
     mode.add_argument("--codex-inbox", action="store_true", help="read a Codex UserPromptSubmit event")
-    actions = {"create": 0, "record": 1, "retry-wake": 1, "wake-states": 0, "retry-busy": 1, "locate-session": 1, "receive": 0,
+    actions = {"create": 0, "record": 1, "record-checked": 1, "retry-wake": 1, "wake-states": 0, "retry-busy": 1, "locate-session": 1, "receive": 0,
                "ack-details": 2, "claim-work": 2, "complete-work": 2}
     mode.add_argument("action", nargs="?", choices=actions)
     parser.add_argument("arguments", nargs="*", metavar="ARG")
@@ -1044,10 +1054,15 @@ def main():
         try:
             if args.action == "create":
                 print(create_card(json.load(sys.stdin), cwd, terminal, session))
-            elif args.action == "record":
+            elif args.action in {"record", "record-checked"}:
                 data = json.loads(args.arguments[0])
+                digest = None
+                if args.action == "record-checked":
+                    digest = data.get("expected_digest")
+                    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+                        raise ValueError("The displayed decision snapshot is required.")
                 result = record_codex(cwd, data["path"], data["session_id"], data["decision"], data["note"],
-                                      data.get("details_request", ""), wake=data.get("wake") is True)
+                                      data.get("details_request", ""), wake=data.get("wake") is True, expected_digest=digest)
                 print(json.dumps(result) if isinstance(result, dict) else result)
             elif args.action in {"retry-wake", "retry-busy"}:
                 data = json.loads(args.arguments[0])

@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { Refresher } from "../mods/decisions/refresh.js";
 import { placeKey, placesOf, newlyPending } from "../mods/decisions/places.js";
@@ -6,6 +7,7 @@ import { bySpace } from "../mods/decisions/groups.js";
 import { strings } from "../mods/decisions/strings.js";
 
 const decision = (title, status = "pending") => `---\ntitle: ${title}\nstatus: ${status}\nrequester: t1\n---\nBody\n`;
+const digest = (text) => createHash("sha256").update(text).digest("hex");
 const NOT_A_REPO = { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git\n" };
 
 // Panes, files and git repositories on this machine (null) and others, behind Herdr's I/O calls.
@@ -197,7 +199,10 @@ function windowsWorld({ native = false } = {}) {
       return success([...distro.cards.keys()].filter((path) => path.startsWith(`${linuxArgs[0]}/`)).join("\n"));
     }
     const path = linuxArgs.find((arg) => arg.includes("/.decisions/") && arg.endsWith(".md"));
-    if (linux === "python3" && path) return success(JSON.stringify({ text: distro.cards.get(path) }));
+    if (linux === "python3" && path) {
+      const text = distro.cards.get(path);
+      return success(JSON.stringify(text === undefined ? null : { text, digest: digest(text) }));
+    }
     throw new Error(`Unexpected WSL command: ${linux}`);
   });
   return { w, distros, wslPane };
@@ -223,6 +228,7 @@ test("WSL uses bound foreground cwd, preserves Linux RPC paths, and keys the sam
   ]);
   assert.deepEqual(projects.map((project) => project.items[0].key),
     [placeKey(WIN, card, "Ubuntu"), placeKey(WIN, card, "Debian")]);
+  assert.deepEqual(projects.map((project) => project.items[0].cardDigest), [digest(decision("Ubuntu")), digest(decision("Debian"))]);
   assert.deepEqual([w.refresher.rootForPane(ubuntu), w.refresher.rootForPane(debian)], projects.map((project) => project.root));
   const item = projects[0].items[0];
   assert.equal(await w.refresher.verifyWsl(item, { requester: true }), true);

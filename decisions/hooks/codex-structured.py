@@ -27,6 +27,8 @@ SOCKET_NAME = "codex.sock"
 SOCKET_PREFIX = "herdr-codex-"
 RUNTIME = Path("/tmp").resolve()
 PANEL_PATH = "/decisions"
+SNAPSHOT_PROBE = {"check": "card_digest"}
+SNAPSHOT_ACK = {"supports": "card_digest"}
 WAKE_PATH = "/inbox-wake"
 WAKE_INPUT = [{"type": "text", "text": "[herdr:decisions:inbox]", "text_elements": []}]
 THREAD_OPEN = {"thread/start", "thread/resume", "thread/fork"}
@@ -37,12 +39,16 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def write_card(path, meta, body):
+def render_card(meta, body):
     header = "\n".join(f"{key}: {encode(value)}" for key, value in meta.items())
+    return f"---\n{header}\n---\n{body}\n"
+
+
+def write_card(path, meta, body):
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
         temporary = Path(file.name)
         try:
-            file.write(f"---\n{header}\n---\n{body}\n")
+            file.write(render_card(meta, body))
             file.close()
             temporary.replace(path)
         finally:
@@ -226,6 +232,17 @@ class Questions:
             raise ValueError("Waiting for Codex to confirm this answer.")
         if request.response is not None or card.question_id in request.picked:
             raise ValueError("An answer has already been submitted.")
+        if "expected_digest" in payload:
+            canonical = render_card(card.meta, card.body).encode("utf-8")
+            changed = "The decision changed. Refresh and review it again."
+            if payload["expected_digest"] != hashlib.sha256(canonical).hexdigest() or card.path.parent.is_symlink():
+                raise ValueError(changed)
+            try:
+                with os.fdopen(os.open(card.path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
+                    if file.read(len(canonical) + 1) != canonical:
+                        raise ValueError(changed)
+            except FileNotFoundError:
+                raise ValueError(changed) from None
         request.picked[card.question_id] = payload["choice"]
         if len(request.picked) < len(request.cards):
             card.meta["structured_picked"] = payload["choice"]
@@ -489,6 +506,12 @@ async def relay(websocket, child, questions, connected, owner):
     if websocket.request.path == PANEL_PATH:
         try:
             payload = json.loads(await asyncio.wait_for(websocket.recv(), 3))
+            if payload == SNAPSHOT_PROBE and connected.is_set():
+                await websocket.send(encode(SNAPSHOT_ACK))
+                payload = json.loads(await asyncio.wait_for(websocket.recv(), 3))
+                digest = payload.get("expected_digest") if isinstance(payload, dict) else None
+                if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+                    raise ValueError("The displayed decision snapshot is required.")
             if not connected.is_set():
                 raise ValueError("The originating Codex TUI is not connected.")
             result = {"status": await questions.submit(payload, child.stdin)}
@@ -565,12 +588,15 @@ async def launch(tui_args, server_args):
                     await child.wait()
 
 
-def panel_answer(data):
+def panel_answer(data, *, checked=False):
     from websockets.exceptions import ConnectionClosed
     from websockets.sync.client import unix_connect
 
     if not isinstance(data, dict) or not isinstance(data.get("endpoint"), str):
         raise ValueError("Invalid Codex question endpoint.")
+    if checked and (not isinstance(data.get("expected_digest"), str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", data["expected_digest"])):
+        raise ValueError("The displayed decision snapshot is required.")
     endpoint = Path(data.pop("endpoint"))
     parent = endpoint.parent
     if (endpoint.name != SOCKET_NAME or parent.parent != RUNTIME
@@ -582,6 +608,16 @@ def panel_answer(data):
             or socket.st_uid != os.getuid()):
         raise ValueError("The Codex question endpoint is not owned by this user.")
     with unix_connect(path=str(endpoint), uri=f"ws://localhost{PANEL_PATH}", open_timeout=3) as conn:
+        if checked:
+            # Older running launchers safely reject the probe as it contains no card or choice.
+            try:
+                conn.send(encode(SNAPSHOT_PROBE))
+                capability = json.loads(conn.recv(timeout=3))
+            except (ConnectionClosed, OSError, ValueError):
+                capability = None
+            if capability != SNAPSHOT_ACK:
+                conn.close()
+                raise ValueError("This Codex launcher cannot verify the displayed decision. Reopen the session with the updated launcher.")
         try:
             conn.send(encode(data))
             result = json.loads(conn.recv(timeout=3))
@@ -598,12 +634,12 @@ def main():
     run = actions.add_parser("launch")
     run.add_argument("--server-arg", action="append", default=[])
     run.add_argument("tui_args", nargs=argparse.REMAINDER)
-    answer = actions.add_parser("answer")
-    answer.add_argument("payload")
+    for action in ("answer", "answer-checked"):
+        actions.add_parser(action).add_argument("payload")
     args = parser.parse_args()
     try:
-        if args.action == "answer":
-            print(panel_answer(json.loads(args.payload)))
+        if args.action in {"answer", "answer-checked"}:
+            print(panel_answer(json.loads(args.payload), checked=args.action == "answer-checked"))
             return 0
         tui_args = args.tui_args
         if tui_args[:1] == ["--"]:

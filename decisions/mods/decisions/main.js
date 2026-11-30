@@ -152,13 +152,20 @@ export default class Decisions extends View {
   }
 
   // Tells the requesting session. Resolves with a message for the person, or null when all went well.
-  async tell(item, decision, note) {
+  async tell(item, decision, note, { resending = false } = {}) {
     if (!item.requester) return this.text.noRequester;
     const label = this.who(item.requester);
     const message = this.text.sessionMessage({ title: item.title, rejected: decision === REJECTED, label: this.label(decision), note, path: item.path, dir: DIR });
     let failure;
     try {
-      if (item.wsl !== undefined) await this.requireWsl(item, { requester: true });
+      if (item.wsl !== undefined) {
+        await this.requireWsl(item, { requester: true });
+        if (resending) {
+          const card = await readWslCard(exec, item);
+          if (card === null) throw new Error(this.text.fileGone);
+          if (!item.cardDigest || card.digest !== item.cardDigest) throw new Error(this.text.wslCardChanged);
+        }
+      }
       failure = await tellRequester(hc, { address: item.requester, label, message }, this.text);
     } catch (e) { failure = this.text.notifyFailed(label, e.message ?? e); }
     this.notifications.set(item.key, failure ? "failed" : "confirmed");
@@ -288,7 +295,10 @@ export default class Decisions extends View {
   }
 
   resend(item, cx) {
-    cx.spawn(async (cx) => { this.message = (await this.tell(item, item.decision, item.note)) ?? this.text.notified(this.who(item.requester)); cx.notify(); });
+    cx.spawn(async (cx) => {
+      this.message = (await this.tell(item, item.decision, item.note, { resending: true })) ?? this.text.notified(this.who(item.requester));
+      cx.notify();
+    });
   }
 
   retryWake(item, cx) {

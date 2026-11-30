@@ -486,6 +486,43 @@ test("WSL cards retain their distro for writes and notify only the verified Wind
   assert.equal(panel.message, panel.text.sessionNotLocated);
 });
 
+test("WSL Notify again rechecks the displayed card after verifying its requester", async () => {
+  const path = "/repo/.decisions/card.md";
+  const contents = "---\ntitle: Pick\nrequester: t16\nstatus: decided\ndecision: approved\n---\nReview.\n";
+  const item = { ...parse(contents, path), key: "windows:Ubuntu:card", on: "win-4090", wsl: "Ubuntu",
+    requester: "win-4090/t16", cardDigest: "ab".repeat(32) };
+  let card = null;
+  const calls = [];
+  Object.assign(runtime, {
+    panes: () => [], spaces: () => [],
+    exec: async (program, argv, options) => {
+      assert.equal(program, "wsl.exe");
+      assert.equal(argv[1], "Ubuntu");
+      assert.equal(argv[8], path);
+      assert.equal(options.on, "win-4090");
+      calls.push("read");
+      return { code: 0, stdout: JSON.stringify(card) };
+    },
+    hc: async (args) => { calls.push(args.slice(0, 2)); return { code: 0 }; },
+  });
+  const panel = new Decisions();
+  panel.text = strings("en");
+  panel.refresher = { verifyWsl: async (_, { requester }) => { assert.equal(requester, true); calls.push("verified"); return true; } };
+  let action;
+  const cx = { notify() {}, spawn: (fn) => { action = fn(cx); } };
+  const resend = async () => { panel.resend(item, cx); await action; };
+
+  await resend();
+  assert.match(panel.message, /file no longer exists/);
+  card = { text: contents.replace("Review", "Amended"), digest: "ff".repeat(32) };
+  await resend();
+  assert.match(panel.message, /decision changed/);
+  assert.deepEqual(calls, ["verified", "read", "verified", "read"]);
+  card = { text: contents, digest: item.cardDigest };
+  await resend();
+  assert.deepEqual(calls.slice(4), ["verified", "read", ["send", item.requester]]);
+});
+
 test("Windows handwritten records edit the exact remote header and keep local compare-and-swap", async () => {
   const header = '---\r\ntitle: Review\r\nrequester: t3\r\nstatus: pending\r\noptions: ["Yes"]\r\n---\r\n';
   const original = header + "Original document.\r\n";

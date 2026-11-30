@@ -95,6 +95,7 @@ test("all Codex operations use the explicitly bound WSL distribution and fixed a
     sessionId: "session-1", requester: "win-4090/t3", detailsRequest: "details-1",
     wakeState: { kind: "details", details_request: "details-1", wake_id: "wake-1" },
     structuredSocket: "/tmp/herdr-codex-example/codex.sock",
+    cardDigest: "ab".repeat(32),
   };
   const choice = 'Use "literal" \\ $(text)';
   const note = "First line\n第二行 & $HOME";
@@ -102,6 +103,7 @@ test("all Codex operations use the explicitly bound WSL distribution and fixed a
   const exec = async (program, argv, options) => {
     assert.equal(program, "wsl.exe");
     assert.deepEqual(argv.slice(0, 7), ["--distribution", item.wsl, "--cd", "/repo with spaces/.decisions", "--exec", "sh", "-c"]);
+    if (argv[9]?.startsWith("{")) assert.match(argv[7], /codex-structured\.py" answer-checked/);
     calls.push({ action: argv[9], payload: argv[10] && JSON.parse(argv[10]), options });
     return { code: 0, stdout: argv[9]?.startsWith("{") ? "submitted\n" : "null", stderr: "" };
   };
@@ -114,14 +116,17 @@ test("all Codex operations use the explicitly bound WSL distribution and fixed a
   assert.equal(await answerCodexQuestion(exec, item, choice), "submitted");
 
   assert.deepEqual(calls.slice(0, 4), [
-    { action: "record", options: { on: item.on }, payload: { path: item.path, session_id: item.sessionId,
-      decision: choice, note, details_request: item.detailsRequest, wake: true } },
+    { action: "record-checked", options: { on: item.on }, payload: { path: item.path, session_id: item.sessionId,
+      decision: choice, note, details_request: item.detailsRequest, wake: true, expected_digest: item.cardDigest } },
     { action: "retry-wake", options: { on: item.on }, payload: { path: item.path, session_id: item.sessionId, ...item.wakeState } },
     { action: "retry-busy", options: { on: item.on }, payload: { path: item.path, session_id: item.sessionId, ...item.wakeState } },
     { action: "wake-states", options: { on: item.on, timeout: 2000 }, payload: undefined },
   ]);
-  assert.deepEqual(JSON.parse(calls[4].action), { endpoint: item.structuredSocket, path: item.path, session_id: item.sessionId, choice });
+  assert.deepEqual(JSON.parse(calls[4].action), { endpoint: item.structuredSocket, path: item.path, session_id: item.sessionId,
+    choice, expected_digest: item.cardDigest });
   assert.deepEqual(calls[4].options, { on: item.on });
   await assert.rejects(recordCodex(exec, { ...item, wsl: "" }, choice, note), /verified WSL distribution/);
+  await assert.rejects(recordCodex(exec, { ...item, cardDigest: undefined }, choice, note), /snapshot missing/);
+  await assert.rejects(answerCodexQuestion(exec, { ...item, cardDigest: undefined }, choice), /snapshot missing/);
   assert.equal(calls.length, 5);
 });

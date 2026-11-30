@@ -300,16 +300,17 @@ export class Refresher {
     }
     const items = [];
     for (const path of found.stdout.split(/\r?\n/).filter(Boolean).sort()) {
-      let content;
+      let content, cardDigest;
       if (wsl) {
         if (!path.startsWith(`${dir}/`) || path.slice(dir.length + 1).includes("/")) continue;
         const card = await readWslCard(this.io.exec, { on, wsl, path }, { timeout: REMOTE_TIMEOUT_MS });
         content = card?.text ?? null;
+        cardDigest = card?.digest;
       } else {
         content = await this.io.readTextFile(path, { on });
       }
       const item = parse(content, path);
-      if (item) items.push({ ...item, on, ...(wsl ? { wsl } : {}), key: placeKey(on, path, wsl), requester: addressOf(on, item.requester) });
+      if (item) items.push({ ...item, on, ...(wsl ? { wsl, cardDigest } : {}), key: placeKey(on, path, wsl), requester: addressOf(on, item.requester) });
     }
     const replies = items.filter((item) => item.source === CODEX &&
       (item.status === DECIDED || (item.status === PENDING && item.detailsPending)));

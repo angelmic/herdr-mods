@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import importlib.util
 import json
 import os
@@ -135,6 +136,66 @@ class CodexStructuredTests(unittest.TestCase):
             self.assertEqual(methods, ["thread/read", "thread/read"])
             self.assertTrue(connected.is_set())
             self.assertIs(owner.generation, generation)
+
+        asyncio.run(exercise())
+
+    def test_checked_choice_requires_the_saved_snapshot_and_live_request_to_agree(self):
+        self.request()
+        card, = self.folder.glob("*.md")
+        initial = card.read_bytes()
+        edited = initial.replace(b"Select a test option", b"Approve a different scope")
+        card.write_bytes(edited)
+        payload = {"path": str(card), "session_id": "thread-1", "choice": "Beta"}
+        for contents in (initial, edited):
+            with self.assertRaisesRegex(ValueError, "decision changed"):
+                self.state.choose({**payload, "expected_digest": hashlib.sha256(contents).hexdigest()})
+            self.assertEqual(card.read_bytes(), edited)
+
+        card.write_bytes(initial)
+        self.assertEqual(self.state.choose({**payload, "expected_digest": hashlib.sha256(initial).hexdigest()}),
+                         rpc_response(0, choice="Beta"))
+
+    def test_checked_panel_sends_choices_only_after_the_launcher_acknowledges_the_snapshot_check(self):
+        try:
+            from websockets.asyncio.server import unix_serve
+            from websockets.exceptions import ConnectionClosedOK
+        except ImportError:
+            self.skipTest("launcher websocket runtime required")
+
+        async def exercise():
+            with tempfile.TemporaryDirectory(dir=structured.RUNTIME, prefix=structured.SOCKET_PREFIX) as folder:
+                path = str(Path(folder) / structured.SOCKET_NAME)
+                payload = {"endpoint": path, "path": "/fixture", "session_id": "thread-1", "choice": "Beta",
+                           "expected_digest": "ab" * 32}
+                received = []
+
+                async def legacy(ws):
+                    received.append(json.loads(await ws.recv()))
+                    await ws.send(json.dumps({"error": "Invalid Codex question reply."}))
+                    try:
+                        received.append(json.loads(await ws.recv()))
+                    except ConnectionClosedOK:
+                        pass
+
+                async with unix_serve(legacy, path=path):
+                    with self.assertRaisesRegex(ValueError, "cannot verify the displayed decision"):
+                        await asyncio.to_thread(structured.panel_answer, dict(payload), checked=True)
+                self.assertEqual(received, [{"check": "card_digest"}])
+
+                class Questions:
+                    async def submit(self, message, stdin):
+                        received.append(message)
+                        return "submitted"
+
+                connected = asyncio.Event()
+                connected.set()
+
+                async def current(ws):
+                    await structured.relay(ws, SimpleNamespace(stdin=None), Questions(), connected, self.owner)
+
+                async with unix_serve(current, path=path):
+                    self.assertEqual(await asyncio.to_thread(structured.panel_answer, dict(payload), checked=True), "submitted")
+                self.assertEqual(received[1:], [{key: value for key, value in payload.items() if key != "endpoint"}])
 
         asyncio.run(exercise())
 

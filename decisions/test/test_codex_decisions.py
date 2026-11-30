@@ -1,4 +1,5 @@
 """Exercise Codex card creation and its Stop hook through their stdin interfaces."""
+import hashlib
 import json
 import os
 import subprocess
@@ -101,6 +102,40 @@ class CodexDecisionsTest(unittest.TestCase):
         self.assertEqual(meta["requester"], "t99")
         self.assertEqual(meta["session_id"], "session-1")
         self.assertEqual(body, BODY + "\n")
+
+    def test_checked_record_rejects_changed_scope_without_saving_or_waking(self):
+        card = self.create()
+        original = card.read_bytes()
+        altered = original.replace(QUESTION.encode(), "確認不同範圍？".encode()).replace(BODY.encode(), b"New scope.")
+        card.write_bytes(altered)
+        payload = {
+            "path": str(card), "session_id": "session-1", "decision": CHOICES[0],
+            "note": "test approval", "wake": True,
+        }
+
+        def record_checked(**fields):
+            return subprocess.run(
+                [sys.executable, str(HOOK), "record-checked", json.dumps({**payload, **fields})],
+                cwd=self.repo, capture_output=True, text=True,
+            )
+
+        missing = record_checked()
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("snapshot is required", missing.stderr)
+        stale = record_checked(expected_digest=hashlib.sha256(original).hexdigest())
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn("decision changed", stale.stderr)
+        self.assertEqual(card.read_bytes(), altered)
+        self.assertEqual(self.receive("session-1"), [])
+        self.assertEqual(list(card.parent.glob(".*.wake-*")), [])
+
+        current = record_checked(expected_digest=hashlib.sha256(altered).hexdigest())
+        self.assertEqual(current.returncode, 0, current.stderr)
+        self.assertEqual(json.loads(current.stdout)["kind"], "decision")
+        self.assertEqual(self.receive("session-1"), [
+            {"path": str(card), "kind": "decision", "decision": CHOICES[0], "note": "test approval"},
+        ])
+        self.assertIn(b"New scope.", card.read_bytes())
 
     def test_repeated_creation_keeps_the_active_decision_and_the_archived_card(self):
         card = self.create()
