@@ -204,6 +204,8 @@ cp decisions/hooks/herdr-wsl-terminal.sh ~/.local/share/herdr-decisions/
 
 原先未取得終端 ID 的 WSL agent 可能需要在新終端開啟。Windows 和 Linux 可以各有一份同名 checkout，查找決策卡時請以已核對的 Linux 專案為準。
 
+如果面板顯示 Codex launcher 無法核對畫面上的決策，可以在目前終端直接回答，或使用新版 launcher 恢復該 session。若題目內容已變更，請重新整理面板，確認新題目後再回答。
+
 ### 選項
 
 寫在區塊的 `content.props`：

@@ -238,6 +238,8 @@ Open a new Herdr pane and run `printenv HC_TERMINAL_ID`. Check that it matches t
 
 An existing WSL agent started without a pane ID may need a new pane. A Windows checkout and a Linux checkout can have the same name. Use the verified Linux project when looking up a decision card.
 
+If the panel reports that the Codex launcher cannot verify the displayed decision, answer in the current terminal or resume the session with the updated launcher. If the question itself changed, refresh the panel and review the new wording before answering.
+
 ### Options
 
 Set them in the block's `content.props`:
