@@ -18,7 +18,9 @@ export function bySpace(projects, places) {
   for (const project of projects) {
     for (const item of project.items) {
       if (item.wakeState?.kind === "decision" && item.wakeState.work === "claimed") continue;
-      const place = places.terminals.get(item.requester) ?? places.roots.get(project.root) ?? { id: `project:${project.root}`, name: project.name };
+      const requesterSpace = !project.wsl || places.terminalRoots.get(item.requester) === project.root
+        ? places.terminals.get(item.requester) : null;
+      const place = requesterSpace ?? places.roots.get(project.root) ?? { id: `project:${project.root}`, name: project.name };
       if (!groups.has(place.id)) groups.set(place.id, { ...place, items: [] });
       groups.get(place.id).items.push({ ...item, project: project.name });
     }

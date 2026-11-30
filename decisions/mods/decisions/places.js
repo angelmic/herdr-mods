@@ -57,7 +57,7 @@ export function placesOf(spaces, panes, rootOf, rootForPane = (pane) => {
   const root = rootOf(on, pane.cwd);
   return root && placeKey(on, root);
 }) {
-  const tabs = new Map(), terminals = new Map(), roots = new Map();
+  const tabs = new Map(), terminals = new Map(), terminalRoots = new Map(), roots = new Map();
   const order = spaces.map((space) => {
     const place = { id: space.id, name: space.name };
     for (const tab of space.tabs) tabs.set(tab.id, place);
@@ -68,9 +68,10 @@ export function placesOf(spaces, panes, rootOf, rootForPane = (pane) => {
     if (!place) continue;
     if (pane.terminal) terminals.set(pane.terminal, place);
     const key = rootForPane(pane);
+    if (pane.terminal && key) terminalRoots.set(pane.terminal, key);
     if (key && !roots.has(key)) roots.set(key, place);
   }
-  return { order, terminals, roots };
+  return { order, terminals, terminalRoots, roots };
 }
 
 /**

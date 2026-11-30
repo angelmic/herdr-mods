@@ -41,3 +41,15 @@ test("keeps the spaces' order, leaves out empty ones and names each item's proje
   assert.deepEqual(groups.map((g) => g.name), ["SRE"]);
   assert.equal(groups[0].items[0].project, "repo");
 });
+
+
+test("a WSL card follows its checkout when its requester moved to a different project", () => {
+  const project = { root: "ubuntu-root", name: "repo", wsl: "Ubuntu", items: [item("a", "t1")] };
+  const layout = places({
+    roots: new Map([[project.root, sre]]), terminals: new Map([["t1", play]]),
+    terminalRoots: new Map([["t1", "windows-root"]]),
+  });
+  assert.equal(bySpace([project], layout)[0].id, sre.id);
+  layout.terminalRoots.set("t1", project.root);
+  assert.equal(bySpace([project], layout)[0].id, play.id);
+});
