@@ -485,3 +485,52 @@ test("WSL cards retain their distro for writes and notify only the verified Wind
   assert.deepEqual(focusedTerminals, [item.requester]);
   assert.equal(panel.message, panel.text.sessionNotLocated);
 });
+
+test("Windows handwritten records edit the exact remote header and keep local compare-and-swap", async () => {
+  const header = '---\r\ntitle: Review\r\nrequester: t3\r\nstatus: pending\r\noptions: ["Yes"]\r\n---\r\n';
+  const original = header + "Original document.\r\n";
+  const path = "C:/Temp/Checkout Name/.decisions/card.md";
+  const item = { ...parse(original, path), path, on: "win-4090", requester: "win-4090/t3" };
+  const note = 'Use "the quote"\n第二行 $HOME';
+  const calls = [];
+  let read = original;
+  let disk = header + "Concurrent body edit.\r\n";
+  Object.assign(runtime, {
+    exec: () => { throw new Error("Windows handwritten writes must not use a shell"); },
+    hc: async (args) => {
+      calls.push(args);
+      assert.deepEqual(args.slice(0, 6), ["file", "edit", "--on", "win-4090", path, `--old=${header}`]);
+      assert.equal(args.length, 7);
+      if (!disk.startsWith(header)) return { code: 1, stderr: "expected text missing" };
+      disk = args[6].slice("--new=".length) + disk.slice(header.length);
+      return { code: 0 };
+    },
+    readTextFile: async (file, options) => {
+      assert.equal(file, path);
+      assert.ok([null, "win-4090"].includes(options.on));
+      return read;
+    },
+    writeTextFile: async (file, next, expected) => {
+      calls.push([file, parse(next, file).note, expected]);
+      throw new Error("local snapshot changed");
+    },
+  });
+  const panel = new Decisions();
+  panel.text = strings("en");
+  await panel.record(item, "Yes", note);
+  assert.equal(parse(disk, path).note, note);
+  assert.ok(disk.endsWith("Concurrent body edit.\r\n"));
+
+  const decided = disk;
+  await assert.rejects(panel.record(item, "Yes", "Competing note"), /expected text missing/);
+  assert.equal(disk, decided);
+  assert.equal(calls.length, 2);
+
+  read = original.replace("Review", "Rewrite");
+  await assert.rejects(panel.record(item, "Yes", note), /decision changed/);
+  assert.equal(calls.length, 2);
+
+  read = original;
+  await assert.rejects(panel.record({ ...item, on: null, requester: "t3" }, "Yes", note), /local snapshot changed/);
+  assert.deepEqual(calls.slice(2), [[path, note, original]]);
+});

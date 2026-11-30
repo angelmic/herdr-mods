@@ -92,6 +92,12 @@ export function withMeta(text, updates) {
   return `---\n${[...lines, ...added].join("\n")}\n---\n${match[2]}`;
 }
 
+/** The exact frontmatter and delimiters, including the file's existing line endings. */
+export function decisionHeader(text) {
+  const match = FRONTMATTER.exec(text);
+  return match ? text.slice(0, text.length - match[2].length) : null;
+}
+
 /** The frontmatter a decision gets when the person decides. */
 export function decidedMeta(decision, note, at) {
   return { status: DECIDED, decision: JSON.stringify(decision), note: JSON.stringify(note), decided_at: timestamp(at) };

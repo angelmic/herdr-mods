@@ -14,13 +14,14 @@ import {
   v_flex, h_flex, Button, InputState, Input, TextView, Scrollbar,
   Accordion, AccordionItem, AccordionHeader, AccordionPanel, AccordionTrigger,
 } from "gpui-base";
-import { parse, withMeta, decidedMeta, segments, answerKeys, PENDING, DECIDED, APPROVED, REJECTED, ASKED, CODEX, CODEX_STRUCTURED } from "./decision-file.js";
+import { parse, withMeta, decisionHeader, decidedMeta, segments, answerKeys, PENDING, DECIDED, APPROVED, REJECTED, ASKED, CODEX, CODEX_STRUCTURED } from "./decision-file.js";
 import { strings } from "./strings.js";
 import { bySpace } from "./groups.js";
 import { addressOf, requesterLabel, placesOf, newlyPending } from "./places.js";
 import { Refresher, DIR } from "./refresh.js";
 import { answerCodexQuestion, canRetryCodexWake, recordCodex, retryCodexWake, locateCodex, tellRequester } from "./tell.js";
 import { readWslCard, writeWslCard } from "./wsl.js";
+import { isWindowsPath } from "./wsl-panes.js";
 import { panes, spaces, machines, window, focused, props, layout, exec, hc, readTextFile, writeTextFile, watchFolder, theme, settings, notify, setBadge, checking, run } from "herdr";
 
 const REFRESH_MS = 15000;
@@ -33,6 +34,12 @@ const PENDING_TAG_BG = "#ba2036";
 const PENDING_TAG_FG = "#ffffff";
 
 const isPending = (item) => item.status === PENDING;
+
+function matchesDisplayedCard(item, current) {
+  return addressOf(item.on, current.requester) === item.requester
+    && ["title", "created", "source", "body", "askId", "askIndex", "askCount"].every((key) => current[key] === item[key])
+    && JSON.stringify(current.options) === JSON.stringify(item.options);
+}
 
 function wakeLabel(state) {
   const { wake, work, reason } = state ?? {};
@@ -140,11 +147,7 @@ export default class Decisions extends View {
     if (snapshot === null) throw new Error(this.text.fileGone);
     const current = parse(snapshot.text, item.path);
     if (current?.status !== PENDING) throw new Error(this.text.alreadyDecided);
-    if (addressOf(item.on, current.requester) !== item.requester
-        || ["title", "created", "source", "body", "askId", "askIndex", "askCount"].some((key) => current[key] !== item[key])
-        || JSON.stringify(current.options) !== JSON.stringify(item.options)) {
-      throw new Error(this.text.wslCardChanged);
-    }
+    if (!matchesDisplayedCard(item, current)) throw new Error(this.text.wslCardChanged);
     return snapshot;
   }
 
@@ -172,8 +175,18 @@ export default class Decisions extends View {
     const on = item.on ?? null;
     const current = await readTextFile(item.path, { on });
     if (current === null) throw new Error(this.text.fileGone);
-    if (parse(current, item.path)?.status !== PENDING) throw new Error(this.text.alreadyDecided);
+    const parsed = parse(current, item.path);
+    if (parsed?.status !== PENDING) throw new Error(this.text.alreadyDecided);
     const next = withMeta(current, decidedMeta(decision, note, new Date()));
+    if (isWindowsPath(item.path) && ![ASKED, CODEX, CODEX_STRUCTURED].includes(item.source)) {
+      if (!matchesDisplayedCard(item, parsed)) throw new Error(this.text.cardChanged);
+      if (!on) return writeTextFile(item.path, next, current);
+      // These values begin with "---"; attach them to their flags so hc parses them as text.
+      const r = await hc(["file", "edit", "--on", on, item.path,
+        `--old=${decisionHeader(current)}`, `--new=${decisionHeader(next)}`]);
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
+      return;
+    }
     // writeTextFile only writes on this machine and may refuse a path outside the app's home:
     // otherwise write through the shell, on the file's machine.
     const shellWrite = async (why) => {
