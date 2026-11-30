@@ -76,6 +76,31 @@ class AskMirrorTest(unittest.TestCase):
                        "tool_response": {"answers": {"Pick a fruit": "Apple", "Pick a color": "Red"}}})
         self.assertIn('decision: "Apple"', (self.folder / "done" / path.name).read_text())
 
+    def test_a_multi_select_question_is_marked_and_carries_its_question(self):
+        questions = [QUESTIONS[0], {"question": "Pick toppings", "header": "Top", "multiSelect": True,
+                                    "options": [{"label": "Cheese, extra", "description": ""}, {"label": "Ham", "description": ""}]}]
+        self.run_hook({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "toolu_1",
+                       "tool_input": {"questions": questions}})
+        single, multi = [p.read_text() for p in self.pending()]
+        self.assertNotIn("multi_select", single)
+        self.assertIn('question: "Pick a fruit"', single)
+        self.assertIn("multi_select: true", multi)
+        self.assertIn('question: "Pick toppings"', multi)
+        self.assertIn('options: ["Cheese, extra", "Ham"]', multi)
+        self.assertNotIn("面板只能選一項", multi)
+
+    def test_the_archived_file_records_what_claude_received(self):
+        self.pre()
+        path = self.pending()[0]
+        path.write_text(path.read_text().replace("status: pending", 'status: decided\ndecision: "Apple"\nnote: "from the panel"'))
+        self.run_hook({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "toolu_1",
+                       "tool_input": {"questions": QUESTIONS},
+                       "tool_response": {"answers": {"Pick a fruit": "Banana", "Pick a color": "Red"}}})
+        done = (self.folder / "done" / path.name).read_text()
+        self.assertIn('decision: "Banana"', done)
+        self.assertNotIn('decision: "Apple"', done)
+        self.assertIn('note: "from the panel"', done)
+
     def test_a_dialog_closed_without_an_answer_leaves_the_panel_at_stop(self):
         self.pre()
         self.run_hook({"hook_event_name": "Stop"})

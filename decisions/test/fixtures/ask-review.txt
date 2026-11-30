@@ -1,0 +1,23 @@
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☒ Colors  ☒ Size  ☒ Pets  ✔ Submit  →
+
+Review your answers
+
+ ● Which colors do you want on the release page?
+   → "Red, dark"
+ ● Which size?
+   → Large
+ ● Which pets?
+   → Cat
+
+❯ 1. Submit answers
+  2. Cancel

@@ -12,6 +12,16 @@ test("a mirrored question is answered with its option's number, and the last of 
   assert.equal(answerKeys(asked(1, 1), "Z"), null);
 });
 
+test("a mirrored multi-select question carries its flag and full question text", () => {
+  const item = parse(`---\ntitle: Pick\noptions: ["A, b", "C"]\nsource: askuserquestion\nquestion: "Pick colors\\non two lines"\nmulti_select: true\n---\n`, "/r/.decisions/q.md");
+  assert.equal(item.multiSelect, true);
+  assert.equal(item.question, "Pick colors\non two lines");
+  assert.deepEqual(item.options, ["A, b", "C"]);
+  const old = parse(`---\ntitle: Q\noptions: ["A"]\nsource: askuserquestion\n---\nBody`, "/r/.decisions/q.md");
+  assert.equal(old.multiSelect, false);
+  assert.equal(old.question, "");
+});
+
 const FILE = `---
 title: Pick the retry policy
 status: pending
