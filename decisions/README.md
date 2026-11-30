@@ -217,6 +217,27 @@ Register the same command for three events in `~/.claude/settings.json`:
 - This dialog integration applies to Claude Code. Use the [Codex card helper](#plain-text-decisions-in-codex)
   for Codex plain-text questions.
 
+### Windows panes running WSL
+
+Install the Claude and Codex hooks in the Linux distribution that runs the agents. In Windows, add `HC_TERMINAL_ID/u` to your user's colon-separated `WSLENV` setting. Keep existing entries. New Herdr processes will pass the pane ID to WSL. [Microsoft’s WSLENV reference](https://learn.microsoft.com/en-us/windows/wsl/filesystems#wslenv-flags)
+
+For new interactive panes opened by an already running Herdr core, install the shell helper in WSL:
+
+```sh
+mkdir -p ~/.local/share/herdr-decisions
+cp decisions/hooks/herdr-wsl-terminal.sh ~/.local/share/herdr-decisions/
+```
+
+Add this line to the startup file for each interactive shell you use (`~/.bashrc` or `~/.zshrc`):
+
+```sh
+. "$HOME/.local/share/herdr-decisions/herdr-wsl-terminal.sh"
+```
+
+Open a new Herdr pane and run `printenv HC_TERMINAL_ID`. Check that it matches the terminal ID shown by `hc get`. In WSL Codex, open `/hooks` to review and trust the installed decision commands. Running a helper by hand verifies its installation only.
+
+An existing WSL agent started without a pane ID may need a new pane. A Windows checkout and a Linux checkout can have the same name. Use the verified Linux project when looking up a decision card.
+
 ### Options
 
 Set them in the block's `content.props`:

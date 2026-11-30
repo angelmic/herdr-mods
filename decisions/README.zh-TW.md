@@ -183,6 +183,27 @@ cp decisions/hooks/ask-mirror.py ~/.claude/hooks/
 - 對話框沒回答就關掉時（取消，或被別的 hook 擋下），對應的卡片會在下一次提問或該回合結束時從面板移除。
 - 此對話框同步適用於 Claude Code。Codex 純文字提問使用上方的開卡工具。
 
+### 在 Windows 面板開啟 WSL 終端
+
+請在執行 Claude 和 Codex 的 Linux 發行版安裝 hooks。到 Windows 的使用者環境變數，把 `HC_TERMINAL_ID/u` 加進以冒號分隔的 `WSLENV`，保留原有項目。之後啟動的 Herdr 程序會把終端 ID 傳入 WSL。[Microsoft 的 WSLENV 說明](https://learn.microsoft.com/en-us/windows/wsl/filesystems#wslenv-flags)
+
+若目前的 Herdr core 已經在執行，可在 WSL 安裝以下腳本，讓它新開的互動終端也能取得 ID。
+
+```sh
+mkdir -p ~/.local/share/herdr-decisions
+cp decisions/hooks/herdr-wsl-terminal.sh ~/.local/share/herdr-decisions/
+```
+
+在使用的互動 shell 啟動檔（`~/.bashrc` 或 `~/.zshrc`）加入這一行。
+
+```sh
+. "$HOME/.local/share/herdr-decisions/herdr-wsl-terminal.sh"
+```
+
+開一個新的 Herdr 終端，確認 `printenv HC_TERMINAL_ID` 與 `hc get` 顯示的終端 ID 一致。WSL Codex 需要在 `/hooks` 審閱並信任決策命令。手動執行 helper 可驗證安裝，hook 信任狀態須另外確認。
+
+原先未取得終端 ID 的 WSL agent 可能需要在新終端開啟。Windows 和 Linux 可以各有一份同名 checkout，查找決策卡時請以已核對的 Linux 專案為準。
+
 ### 選項
 
 寫在區塊的 `content.props`：
