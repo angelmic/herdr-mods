@@ -23,7 +23,7 @@ const runtimeImports = {
 const runtimeFunctions = {
   "gpui-kit": ["div"],
   "gpui-base": ["v_flex", "h_flex"],
-  herdr: ["panes", "spaces", "machines", "focused", "props", "layout", "exec", "hc",
+  herdr: ["panes", "spaces", "machines", "window", "focused", "props", "layout", "exec", "hc",
     "readTextFile", "writeTextFile", "watchFolder", "theme", "settings", "notify", "setBadge", "checking", "run"],
 };
 
@@ -66,7 +66,7 @@ const element = (tree, id) => flat(tree).find((node) => node.elementId === id);
 const button = (tree, label) => flat(tree).find((node) =>
   typeof node !== "string" && Object.hasOwn(node, "click") && node.nodes.includes(label));
 
-const runtime = {};
+const runtime = { window: () => null };
 globalThis[fixture] = runtime;
 const { default: Decisions } = await import("../mods/decisions/main.js");
 hook.deregister();
@@ -422,4 +422,66 @@ test("a handwritten notification failure belongs to its card and clears on retry
   await panel.tell(item, "approved", "");
   assert.equal(panel.cardStatus(item, false), "Delivered");
   assert.equal(panel.isAnswered(item), true);
+});
+
+test("WSL cards retain their distro for writes and notify only the verified Windows terminal", async () => {
+  const path = "/repo with spaces/.decisions/card.md";
+  const contents = '---\ntitle: Pick\nrequester: t16\noptions: ["Choice"]\n---\nReview.\n';
+  const item = { ...parse(contents, path), key: "windows:Ubuntu:card", on: "win-4090", wsl: "Ubuntu",
+    requester: "win-4090/t16" };
+  const calls = [];
+  const native = [];
+  const focusedTerminals = [];
+  let routed = true;
+  let requester = true;
+  Object.assign(runtime, {
+    panes: () => [], spaces: () => [],
+    readTextFile: () => { throw new Error("must not read a Linux path through Windows"); },
+    writeTextFile: () => { throw new Error("must not write a Linux path through Windows"); },
+    hc: async (args) => { native.push(args); return { code: 0 }; },
+    run: (action, data) => { assert.equal(action, "agent.focus"); focusedTerminals.push(data.terminal); },
+    exec: async (program, argv, options) => {
+      assert.equal(program, "wsl.exe");
+      assert.deepEqual(argv.slice(0, 6), ["--distribution", "Ubuntu", "--cd", "/repo with spaces/.decisions", "--exec", "python3"]);
+      assert.deepEqual(options, { on: "win-4090" });
+      assert.equal(argv[8], path);
+      calls.push(argv.slice(9));
+      return { code: 0, stdout: JSON.stringify({ text: contents, digest: "before" }) };
+    },
+  });
+  const panel = new Decisions();
+  panel.text = strings("en");
+  panel.refresher = {
+    verifyWsl: async (candidate, proof) => candidate.path === path && candidate.wsl === "Ubuntu"
+      && candidate.on === item.on && routed && (!proof?.requester || requester && candidate.requester === item.requester),
+  };
+
+  routed = false;
+  await assert.rejects(panel.record(item, "Choice", "note"), /could not verify this WSL project/);
+  assert.deepEqual(calls, [[]]);
+  routed = true;
+  await assert.rejects(panel.record({ ...item, title: "Old question" }, "Choice", "note"), /decision changed/);
+  assert.deepEqual(calls, [[], []]);
+  await panel.record(item, "Choice", "$HOME\n第二行");
+  assert.deepEqual(calls.slice(0, 3), [[], [], []]);
+  assert.equal(calls[3][0], "before");
+  assert.match(calls[3][1], /note: "\$HOME\\n第二行"/);
+
+  requester = false;
+  assert.match(await panel.tell(item, "Choice", "note"), /could not verify this WSL project/);
+  assert.deepEqual(native, []);
+  requester = true;
+  assert.equal(await panel.tell(item, "Choice", "note"), null);
+  assert.equal(native.length, 1);
+  assert.deepEqual(native[0].slice(0, 2), ["send", "win-4090/t16"]);
+  assert.ok(native[0][2].includes(path));
+
+  let action;
+  const cx = { notify() {}, spawn: (fn) => { action = fn(cx); } };
+  panel.goToSession(item, cx);
+  await action;
+  panel.goToSession({ ...item, source: "codex", sessionId: "session-1" }, cx);
+  await action;
+  assert.deepEqual(focusedTerminals, [item.requester]);
+  assert.equal(panel.message, panel.text.sessionNotLocated);
 });

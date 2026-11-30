@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answerCodexQuestion, recordCodex, tellRequester } from "../mods/decisions/tell.js";
+import { answerCodexQuestion, locateCodex, readCodexWakeStates, recordCodex, retryCodexWake, tellRequester } from "../mods/decisions/tell.js";
 import { strings } from "../mods/decisions/strings.js";
 
 const text = strings("en");
@@ -87,4 +87,41 @@ test("a structured choice goes to the app-server bridge on the card's machine", 
   });
   assert.deepEqual(call[2], { on: "m5", cwd: "/same repo/.decisions" });
   assert.ok(!JSON.stringify(call).includes(item.requester));
+});
+
+test("all Codex operations use the explicitly bound WSL distribution and fixed argv", async () => {
+  const item = {
+    on: "win-4090", wsl: "Ubuntu Work", path: "/repo with spaces/.decisions/codex-card.md",
+    sessionId: "session-1", requester: "win-4090/t3", detailsRequest: "details-1",
+    wakeState: { kind: "details", details_request: "details-1", wake_id: "wake-1" },
+    structuredSocket: "/tmp/herdr-codex-example/codex.sock",
+  };
+  const choice = 'Use "literal" \\ $(text)';
+  const note = "First line\n第二行 & $HOME";
+  const calls = [];
+  const exec = async (program, argv, options) => {
+    assert.equal(program, "wsl.exe");
+    assert.deepEqual(argv.slice(0, 7), ["--distribution", item.wsl, "--cd", "/repo with spaces/.decisions", "--exec", "sh", "-c"]);
+    calls.push({ action: argv[9], payload: argv[10] && JSON.parse(argv[10]), options });
+    return { code: 0, stdout: argv[9]?.startsWith("{") ? "submitted\n" : "null", stderr: "" };
+  };
+
+  await recordCodex(exec, item, choice, note);
+  await retryCodexWake(exec, item);
+  await retryCodexWake(exec, item, true);
+  assert.equal(await locateCodex(exec, item), null);
+  await readCodexWakeStates(exec, { on: item.on, wsl: item.wsl, cwd: "/repo with spaces/.decisions", timeout: 2000 });
+  assert.equal(await answerCodexQuestion(exec, item, choice), "submitted");
+
+  assert.deepEqual(calls.slice(0, 4), [
+    { action: "record", options: { on: item.on }, payload: { path: item.path, session_id: item.sessionId,
+      decision: choice, note, details_request: item.detailsRequest, wake: true } },
+    { action: "retry-wake", options: { on: item.on }, payload: { path: item.path, session_id: item.sessionId, ...item.wakeState } },
+    { action: "retry-busy", options: { on: item.on }, payload: { path: item.path, session_id: item.sessionId, ...item.wakeState } },
+    { action: "wake-states", options: { on: item.on, timeout: 2000 }, payload: undefined },
+  ]);
+  assert.deepEqual(JSON.parse(calls[4].action), { endpoint: item.structuredSocket, path: item.path, session_id: item.sessionId, choice });
+  assert.deepEqual(calls[4].options, { on: item.on });
+  await assert.rejects(recordCodex(exec, { ...item, wsl: "" }, choice, note), /verified WSL distribution/);
+  assert.equal(calls.length, 5);
 });

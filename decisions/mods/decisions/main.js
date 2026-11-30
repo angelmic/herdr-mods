@@ -20,7 +20,8 @@ import { bySpace } from "./groups.js";
 import { addressOf, requesterLabel, placesOf, newlyPending } from "./places.js";
 import { Refresher, DIR } from "./refresh.js";
 import { answerCodexQuestion, canRetryCodexWake, recordCodex, retryCodexWake, locateCodex, tellRequester } from "./tell.js";
-import { panes, spaces, machines, focused, props, layout, exec, hc, readTextFile, writeTextFile, watchFolder, theme, settings, notify, setBadge, checking, run } from "herdr";
+import { readWslCard, writeWslCard } from "./wsl.js";
+import { panes, spaces, machines, window, focused, props, layout, exec, hc, readTextFile, writeTextFile, watchFolder, theme, settings, notify, setBadge, checking, run } from "herdr";
 
 const REFRESH_MS = 15000;
 const RAIL_PX = 44;
@@ -50,7 +51,7 @@ export default class Decisions extends View {
     this.projects = []; this.warnings = []; this.known = false; this.announced = new Set(); this.watching = new Set();
     this.text = strings(props()?.lang); this.fixedRoots = Array.isArray(props()?.roots) ? props().roots : null;
     this.toggled = new Set(); this.notes = new Map(); this.rejecting = new Set(); this.busy = new Set(); this.message = null; this.badge = null; this.tab = null;
-    this.refresher = new Refresher({ exec, readTextFile, panes, machines }, this.fixedRoots);
+    this.refresher = new Refresher({ exec, hc, readTextFile, panes, machines, platform: window()?.platform }, this.fixedRoots);
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(REFRESH_MS, (cx) => this.refresh(cx));
@@ -74,7 +75,7 @@ export default class Decisions extends View {
   publish({ on, first }, cx) {
     const { projects, warnings } = this.refresher.snapshot();
     this.message = null;
-    for (const project of projects) if (project.found) this.watch(project.dir, project.on, cx);
+    for (const project of projects) if (project.found && !project.wsl) this.watch(project.dir, project.on, cx);
     if (!this.fixedRoots) this.announce(projects, new Set(first ? [on] : []));
     this.projects = projects;
     this.warnings = warnings.map((w) => this.warning(w));
@@ -85,6 +86,7 @@ export default class Decisions extends View {
   warning(w) {
     if (w.kind === "unreachable") return this.text.unreachable(w.machine, w.stale);
     if (w.kind === "projectFailed") return this.text.projectReadFailed(w.project, w.why);
+    if (w.kind === "wslUnbound") return this.text.wslUnbound(w.terminal);
     return this.text.readFailed(w.why);
   }
 
@@ -127,17 +129,46 @@ export default class Decisions extends View {
     return decision === APPROVED ? this.text.approve : decision === REJECTED ? this.text.rejected : decision;
   }
 
+  async requireWsl(item, options) {
+    if (item.wsl !== undefined && !await this.refresher.verifyWsl(item, options)) {
+      throw new Error(this.text.wslRouteChanged);
+    }
+  }
+
+  async pendingWslCard(item) {
+    const snapshot = await readWslCard(exec, item);
+    if (snapshot === null) throw new Error(this.text.fileGone);
+    const current = parse(snapshot.text, item.path);
+    if (current?.status !== PENDING) throw new Error(this.text.alreadyDecided);
+    if (addressOf(item.on, current.requester) !== item.requester
+        || ["title", "created", "source", "body", "askId", "askIndex", "askCount"].some((key) => current[key] !== item[key])
+        || JSON.stringify(current.options) !== JSON.stringify(item.options)) {
+      throw new Error(this.text.wslCardChanged);
+    }
+    return snapshot;
+  }
+
   // Tells the requesting session. Resolves with a message for the person, or null when all went well.
   async tell(item, decision, note) {
     if (!item.requester) return this.text.noRequester;
+    const label = this.who(item.requester);
     const message = this.text.sessionMessage({ title: item.title, rejected: decision === REJECTED, label: this.label(decision), note, path: item.path, dir: DIR });
-    const failure = await tellRequester(hc, { address: item.requester, label: this.who(item.requester), message }, this.text);
+    let failure;
+    try {
+      if (item.wsl !== undefined) await this.requireWsl(item, { requester: true });
+      failure = await tellRequester(hc, { address: item.requester, label, message }, this.text);
+    } catch (e) { failure = this.text.notifyFailed(label, e.message ?? e); }
     this.notifications.set(item.key, failure ? "failed" : "confirmed");
     return failure;
   }
 
   // Rewrites the file's frontmatter as decided, on the file's machine. Throws when it can't.
   async record(item, decision, note) {
+    if (item.wsl !== undefined) {
+      const snapshot = await this.pendingWslCard(item);
+      await this.requireWsl(item);
+      return writeWslCard(exec, item, snapshot, withMeta(snapshot.text, decidedMeta(decision, note, new Date())));
+    }
     const on = item.on ?? null;
     const current = await readTextFile(item.path, { on });
     if (current === null) throw new Error(this.text.fileGone);
@@ -158,8 +189,10 @@ export default class Decisions extends View {
   // number key. A rejection, a note, or an option past the ninth closes the dialog and says it in
   // words instead. The session's PostToolUse hook archives the file once the dialog returns.
   async answerDialog(item, decision, note) {
+    if (item.wsl !== undefined) await this.pendingWslCard(item);
     const keys = decision === REJECTED || note ? null : answerKeys(item, decision);
     const run = async (args) => {
+      if (item.wsl !== undefined) await this.requireWsl(item, { requester: true });
       const r = await hc(args);
       if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
     };
@@ -176,7 +209,8 @@ export default class Decisions extends View {
     const asked = item.source === ASKED && Boolean(item.requester);
     // The dialog shows several questions one after another; its number keys answer the current one.
     const earlier = asked && this.projects.flatMap((p) => p.items)
-      .find((o) => o.source === ASKED && o.askId === item.askId && o.on === item.on && o.askIndex < item.askIndex && isPending(o));
+      .find((o) => o.source === ASKED && o.askId === item.askId && o.on === item.on && o.wsl === item.wsl
+        && o.askIndex < item.askIndex && isPending(o));
     if (earlier) { this.message = this.text.answerInOrder(earlier.title); cx.notify(); return; }
     this.busy.add(item.key);
     const note = (this.notes.get(item.key)?.value() ?? "").trim();
@@ -187,12 +221,14 @@ export default class Decisions extends View {
           this.notifications.set(item.key, "confirmed");
           await this.record(item, decision, note).catch(() => null);
         } else if (item.source === CODEX) {
+          if (item.wsl !== undefined) await this.requireWsl(item);
           const result = await recordCodex(exec, item, decision, note);
           const { kind } = result;
           if (kind === "details") this.toggled.add(item.key);
           const saved = kind === "details" ? this.text.codexDetailsQueued : this.text.codexQueued;
           this.message = [saved, this.text.codexWake[wakeLabel(result)]].filter(Boolean).join(" ");
         } else if (item.source === CODEX_STRUCTURED) {
+          if (item.wsl !== undefined) await this.requireWsl(item);
           const status = await answerCodexQuestion(exec, item, decision);
           this.message = {
             staged: this.text.codexQuestionStaged(decision),
@@ -211,13 +247,19 @@ export default class Decisions extends View {
   }
 
   goToSession(item, cx) {
-    if (![CODEX, CODEX_STRUCTURED].includes(item.source)) {
+    const codex = [CODEX, CODEX_STRUCTURED].includes(item.source);
+    if (!codex && item.wsl === undefined) {
       run("agent.focus", { terminal: item.requester });
       return;
     }
     const previous = this.launchCandidate;
     cx.spawn(async (cx) => {
       try {
+        if (item.wsl !== undefined) await this.requireWsl(item, { requester: !codex });
+        if (!codex) {
+          run("agent.focus", { terminal: item.requester });
+          return;
+        }
         const route = await locateCodex(exec, item);
         const terminal = route && addressOf(item.on, route.terminal);
         this.launchCandidate = null;
@@ -242,7 +284,10 @@ export default class Decisions extends View {
       || current.wakeState.wake_id !== item.wakeState?.wake_id) return;
     this.busy.add(item.key);
     cx.spawn(async (cx) => {
-      try { this.message = this.text.codexWake[wakeLabel(await retryCodexWake(exec, current))]; }
+      try {
+        if (current.wsl !== undefined) await this.requireWsl(current);
+        this.message = this.text.codexWake[wakeLabel(await retryCodexWake(exec, current))];
+      }
       catch (e) { this.message = this.text.codexRetryFailed(e.message ?? e); }
       finally { this.busy.delete(item.key); this.refresh(cx); cx.notify(); }
     });
@@ -420,7 +465,8 @@ export default class Decisions extends View {
   render() {
     const zoomed = this.zoomed(), text = this.text;
     const t = theme(), here = focused()?.space;
-    const groups = bySpace(this.projects, placesOf(spaces(), panes(), (on, folder) => this.refresher.rootOf(on, folder)));
+    const groups = bySpace(this.projects, placesOf(spaces(), panes(), (on, folder) => this.refresher.rootOf(on, folder),
+      (pane) => this.refresher.rootForPane(pane)));
     const pending = groups.reduce((n, group) => n + group.pending, 0);
     const shown = groups.filter((group) => group.id === this.tab);
     const listed = shown.length ? shown : groups;

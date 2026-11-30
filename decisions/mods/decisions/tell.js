@@ -1,4 +1,5 @@
 // Telling the requesting session what was decided. `hc` is passed in, so this runs under `node --test`.
+import { wslExec } from "./wsl.js";
 
 /**
  * Sends `message` to the session at `address` with `hc send`. Resolves with null when it went
@@ -13,7 +14,7 @@ export async function tellRequester(hc, { address, label, message }, text) {
 
 /** Record a reply and request a wake for the original session on the card's machine. */
 export async function recordCodex(exec, item, decision, note) {
-  const response = await codexGuard(exec, "record", { on: item.on ?? null, cwd: cardFolder(item) }, {
+  const response = await codexGuard(exec, "record", cardOptions(item), {
     path: item.path, session_id: item.sessionId, decision, note, details_request: item.detailsRequest, wake: true,
   });
   if (response === "decision" || response === "details") return { kind: response };
@@ -27,14 +28,16 @@ export function canRetryCodexWake(state) {
 
 export async function retryCodexWake(exec, item, auto = false) {
   const { kind, details_request, wake_id } = item.wakeState;
-  const response = await codexGuard(exec, auto ? "retry-busy" : "retry-wake", { on: item.on ?? null, cwd: cardFolder(item) }, {
+  const response = await codexGuard(exec, auto ? "retry-busy" : "retry-wake", cardOptions(item), {
     path: item.path, session_id: item.sessionId, kind, details_request, wake_id,
   });
   return JSON.parse(response);
 }
 
 export async function locateCodex(exec, item) {
-  const route = JSON.parse(await codexGuard(exec, "locate-session", { on: item.on ?? null, cwd: cardFolder(item) }, {
+  // Windows Herdr reports wsl.exe as foreground, so its terminal cannot be verified by the Linux helper.
+  if (item.wsl !== undefined) return null;
+  const route = JSON.parse(await codexGuard(exec, "locate-session", cardOptions(item), {
     session_id: item.sessionId,
   }));
   return /^t[0-9a-z]+$/.test(route?.terminal ?? "") && /^(verified|[0-9]+@[0-9]+)$/.test(route.binding) ? route : null;
@@ -44,11 +47,17 @@ export async function readCodexWakeStates(exec, options) {
   return JSON.parse(await codexGuard(exec, "wake-states", options));
 }
 
-const cardFolder = ({ path }) => path.slice(0, path.lastIndexOf("/"));
+const cardOptions = (item) => ({
+  on: item.on ?? null, cwd: item.path.slice(0, item.path.lastIndexOf("/")),
+  ...(item.wsl === undefined ? {} : { wsl: item.wsl }),
+});
+
+const run = (exec, command, args, options) => options.wsl === undefined
+  ? exec(command, args, options) : wslExec(exec, command, args, options);
 
 async function codexGuard(exec, action, options, data) {
   const args = data === undefined ? [] : [JSON.stringify(data)];
-  const result = await exec("sh", ["-c",
+  const result = await run(exec, "sh", ["-c",
     'exec python3 "${CODEX_HOME:-$HOME/.codex}/hooks/decision-file-guard.py" "$@"',
     "decisions", action, ...args,
   ], options);
@@ -61,10 +70,10 @@ export async function answerCodexQuestion(exec, item, choice) {
   const payload = JSON.stringify({
     endpoint: item.structuredSocket, path: item.path, session_id: item.sessionId, choice,
   });
-  const result = await exec("sh", ["-c",
+  const result = await run(exec, "sh", ["-c",
     'exec python3 "${CODEX_HOME:-$HOME/.codex}/hooks/codex-structured.py" answer "$1"',
     "decisions", payload,
-  ], { on: item.on ?? null, cwd: item.path.slice(0, item.path.lastIndexOf("/")) });
+  ], cardOptions(item));
   if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
   return result.stdout.trim();
 }
