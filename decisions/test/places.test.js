@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { machineOf, placeKey, addressOf, requesterLabel, mergeSnapshots, newlyPending } from "../mods/decisions/places.js";
+import { machineOf, placeKey, addressOf, requesterLabel, placesOf, mergeSnapshots, newlyPending } from "../mods/decisions/places.js";
 
 test("machineOf reads the machine prefix, and null for this machine", () => {
   assert.equal(machineOf("m5/p3"), "m5");
@@ -12,6 +12,22 @@ test("placeKey tells the same path on two machines apart", () => {
   assert.equal(placeKey(null, "/repo"), "/repo");
   assert.equal(placeKey("m5", "/repo"), "m5:/repo");
   assert.notEqual(placeKey("m5", "/repo"), placeKey("m6", "/repo"));
+  const routes = [
+    placeKey("win", "/repo"), placeKey("win", "/repo", "Ubuntu"),
+    placeKey("win", "/repo", "Debian"), placeKey(null, "/repo", "Ubuntu"),
+  ];
+  assert.equal(new Set(routes).size, routes.length);
+});
+
+test("verified pane keys distinguish Linux projects from the Windows checkout", () => {
+  const panes = ["native", "wsl", "unknown"].map((tab) => ({
+    tab, pane: `win/${tab}`, terminal: `win/t-${tab}`, cwd: "C:/project",
+  }));
+  const spaces = panes.map(({ tab }) => ({ id: tab, name: tab, tabs: [{ id: tab }] }));
+  const keys = new Map([["native", "win:C:/project"], ["wsl", "win:Ubuntu:/home/me/project"]]);
+  const places = placesOf(spaces, panes, () => assert.fail("unexpected native fallback"), (p) => keys.get(p.tab));
+  assert.deepEqual([...places.roots].map(([key, place]) => [key, place.id]), [...keys].map(([tab, key]) => [key, tab]));
+  assert.equal(places.terminals.get("win/t-unknown").id, "unknown");
 });
 
 test("addressOf prefixes a remote session's bare terminal id with its machine", () => {

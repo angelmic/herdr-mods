@@ -49,10 +49,16 @@ session.
   not a repository. A lookup that could not run or failed otherwise reads the folder for that round
   and asks git again next refresh; such a read only adds cards and updates those it finds, and
   never removes one.
+- A Windows pane running WSL can report a Windows working directory even while its agent is in a
+  different Linux checkout. Resolve the distribution from the live terminal's WSL launcher and
+  the current Linux working directory from its foreground process carrying the Herdr terminal ID.
+  If the binding is absent or ambiguous, show a warning and omit that pane's project. Include the
+  distribution in project and card keys. Read the card and run its helper in that distribution,
+  rechecking the Git checkout before acting. Keep the Herdr machine address when notifying a terminal.
 - It refreshes when a local `.decisions` folder changes and every 15 seconds. Each machine reads
   on its own and its cards update when it finishes, so a slow machine holds up no other. Each
   machine reads again after its current read when a refresh came in meanwhile.
-- On another machine each round starts with `exec("true")`, and that probe, `git` and `find` give
+- On a remote POSIX machine each round starts with `exec("true")`, and that probe, `git` and `find` give
   up after 5 s (`timeout: 5000`). Calls on this machine and the decision write-back keep `exec`'s
   default.
 - A machine is unreachable only when Herdr's `machines()` lists it `unavailable` or the probe is

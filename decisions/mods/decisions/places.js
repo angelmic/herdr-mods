@@ -6,7 +6,10 @@ import { PENDING } from "./decision-file.js";
 export const machineOf = (id) => (id?.includes("/") ? id.slice(0, id.indexOf("/")) : null);
 
 /** A path's key across machines: "machine:path" on another machine, the bare path on this one. */
-export const placeKey = (on, path) => (on ? `${on}:${path}` : path);
+export function placeKey(on, path, wsl) {
+  if (wsl) return JSON.stringify(["wsl", on ?? null, wsl, path]);
+  return on ? `${on}:${path}` : path;
+}
 
 /** A requester as hc addresses it from here: remote sessions write their bare $HC_TERMINAL_ID. */
 export const addressOf = (on, requester) => (on && requester && !requester.includes("/") ? `${on}/${requester}` : requester);
@@ -46,9 +49,14 @@ export function requesterLabel(requester, panes, spaces) {
  * Where spaces, terminals and projects are right now, for bySpace: `order` lists the spaces as
  * `{ id, name }`, `terminals` maps a terminal address to its space, `roots` a project's key to the
  * first space with a pane in it. `rootOf(on, folder)` is the project root of a pane's folder on
- * machine `on`, or null when the pane maps to no project.
+ * machine `on`, or null when the pane maps to no project. When provided, rootForPane returns
+ * the verified project key, including its WSL distribution, or null for an unmapped pane.
  */
-export function placesOf(spaces, panes, rootOf) {
+export function placesOf(spaces, panes, rootOf, rootForPane = (pane) => {
+  const on = machineOf(pane.pane);
+  const root = rootOf(on, pane.cwd);
+  return root && placeKey(on, root);
+}) {
   const tabs = new Map(), terminals = new Map(), roots = new Map();
   const order = spaces.map((space) => {
     const place = { id: space.id, name: space.name };
@@ -59,9 +67,8 @@ export function placesOf(spaces, panes, rootOf) {
     const place = tabs.get(pane.tab);
     if (!place) continue;
     if (pane.terminal) terminals.set(pane.terminal, place);
-    const on = machineOf(pane.pane);
-    const root = rootOf(on, pane.cwd);
-    if (root && !roots.has(placeKey(on, root))) roots.set(placeKey(on, root), place);
+    const key = rootForPane(pane);
+    if (key && !roots.has(key)) roots.set(key, place);
   }
   return { order, terminals, roots };
 }
@@ -78,6 +85,7 @@ export function mergeSnapshots(machines) {
     const unreachable = entry.state === "unreachable";
     if (entry.error) warnings.push({ kind: "failed", machine: on, why: entry.error });
     if (unreachable) warnings.push({ kind: "unreachable", machine: on, stale: [...entry.projects.values()].some((p) => p.items !== null) });
+    if (!unreachable) warnings.push(...(entry.wslWarnings ?? []));
     for (const project of entry.projects.values()) {
       if (project.error && !unreachable) warnings.push({ kind: "projectFailed", project: project.name, why: project.error });
       if (project.items) projects.push(project);
