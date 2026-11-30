@@ -600,7 +600,7 @@ if phase == "after":
         command = [sys.executable, str(spec.origin), "retry-wake", json.dumps({**initial, "path": str(card)})]
         result = subprocess.run(command, check=True, cwd=self.cwd, capture_output=True, text=True, timeout=15,
                                 env={**os.environ, "CODEX_HOME": str(self.repo / "unused-codex-home")})
-        self.assertEqual(json.loads(result.stdout), {"kind": "decision", "wake": "failed"})
+        self.assertEqual(json.loads(result.stdout), {"kind": "decision", "wake": "failed", "reason": "no_route"})
         self.assertNotEqual(self.states()[str(card)]["wake_id"], initial["wake_id"])
         self.assertEqual(self.inbox()[0]["note"], "private note")
 
