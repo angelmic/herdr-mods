@@ -205,6 +205,83 @@ class CodexStructuredTests(unittest.TestCase):
         self.assertEqual([reply["id"] for reply in replies], ["read"])
         self.assertFalse(owner.registration.exists())
 
+    def test_failed_tui_switch_and_background_forks_keep_the_verified_owner(self):
+        current = "019b0000-0000-7000-8000-000000000001"
+        other = "019b0000-0000-7000-8000-000000000002"
+        owner = self.owner
+        with patch.object(structured, "git_root", return_value=self.root):
+            owner.client({"id": 1, "method": "thread/start"})
+            owner.server({"id": 1, "result": {"thread": {"id": current, "cwd": str(self.root)}}})
+            original = json.loads(owner.registration.read_text())
+            self.assertEqual(original, {"session_id": current, "project": str(self.root)})
+            generation = owner.generation
+            for key, params in enumerate(({"ephemeral": True}, {"attachToSource": True}), start=2):
+                owner.client({"id": key, "method": "thread/fork", "params": {"threadId": current, **params}})
+                owner.server({"id": key, "result": {"thread": {"id": other, "cwd": str(self.root)}}})
+                owner.server({"method": "thread/closed", "params": {"threadId": other}})
+                self.assertEqual(json.loads(owner.registration.read_text()), original)
+                self.assertIs(owner.generation, generation)
+
+            owner.client({"id": 4, "method": "thread/resume", "params": {"threadId": other}})
+            self.assertFalse(owner.registration.exists())
+            self.assertIsNot(owner.generation, generation)
+            owner.server({"id": 4, "error": {"code": -32602}})
+            self.assertEqual(json.loads(owner.registration.read_text()), original)
+
+    def test_tui_turn_can_recover_a_verified_session_after_an_abandoned_switch(self):
+        current = "019b0000-0000-7000-8000-000000000001"
+        candidate = "019b0000-0000-7000-8000-000000000002"
+        unrelated = "019b0000-0000-7000-8000-000000000003"
+        owner = self.owner
+        with patch.object(structured, "git_root", return_value=self.root):
+            for key, session in enumerate((current, candidate), start=1):
+                owner.client({"id": key, "method": "thread/start"})
+                owner.server({"id": key, "result": {"thread": {"id": session, "cwd": str(self.root)}}})
+                self.assertEqual(json.loads(owner.registration.read_text())["session_id"], session)
+            owner.client({"id": 3, "method": "thread/unsubscribe", "params": {"threadId": candidate}})
+            self.assertFalse(owner.registration.exists())
+
+            owner.server({"method": "thread/started", "params": {"thread": {"id": unrelated, "cwd": str(self.root)}}})
+            owner.server({"id": 4, "result": {"turn": {"id": "foreign"}}})
+            self.assertFalse(owner.registration.exists())
+            owner.client({"id": 4, "method": "turn/start", "params": {"threadId": unrelated}})
+            owner.server({"id": 4, "result": {"turn": {"id": "foreign"}}})
+            self.assertFalse(owner.registration.exists())
+
+            owner.client({"id": 5, "method": "turn/start", "params": {"threadId": current}})
+            self.assertFalse(owner.registration.exists())
+            owner.server({"id": 5, "error": {"code": -32602}})
+            self.assertFalse(owner.registration.exists())
+            owner.client({"id": 6, "method": "turn/start", "params": {"threadId": current}})
+            owner.server({"id": 6, "result": {"turn": {"id": "local"}}})
+            self.assertEqual(json.loads(owner.registration.read_text()),
+                             {"session_id": current, "project": str(self.root)})
+
+    def test_overlapping_open_responses_cannot_publish_until_the_tui_confirms_a_known_thread(self):
+        current = "019b0000-0000-7000-8000-000000000001"
+        unintended = "019b0000-0000-7000-8000-000000000002"
+        owner = self.owner
+        with patch.object(structured, "git_root", return_value=self.root):
+            owner.client({"id": 1, "method": "thread/start"})
+            owner.server({"id": 1, "result": {"thread": {"id": current, "cwd": str(self.root)}}})
+            original = json.loads(owner.registration.read_text())
+            results = ({"error": {"code": -32602}},
+                       {"result": {"thread": {"id": unintended, "cwd": str(self.root)}}})
+            for first_id, newest_result in zip((2, 6), results):
+                with self.subTest(newest_result=newest_result):
+                    owner.client({"id": first_id, "method": "thread/resume", "params": {"threadId": unintended}})
+                    owner.client({"id": first_id + 1, "method": "thread/start"})
+                    owner.server({"id": first_id + 1, **newest_result})
+                    self.assertFalse(owner.registration.exists())
+                    owner.client({"id": first_id + 2, "method": "turn/start", "params": {"threadId": current}})
+                    owner.server({"id": first_id, "error": {"code": -32602}})
+                    owner.server({"id": first_id + 2, "result": {"turn": {"id": "still-overlapping"}}})
+                    self.assertFalse(owner.registration.exists())
+
+                    owner.client({"id": first_id + 3, "method": "turn/start", "params": {"threadId": current}})
+                    owner.server({"id": first_id + 3, "result": {"turn": {"id": "after-switch"}}})
+                    self.assertEqual(json.loads(owner.registration.read_text()), original)
+
     def test_native_answer_closes_only_after_server_resolution_and_replay_cannot_reopen(self):
         event = self.request()
         path, = self.folder.glob("*.md")

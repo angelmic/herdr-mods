@@ -294,27 +294,73 @@ class WakeOwner:
 
     def __init__(self, endpoint):
         self.registration = Path(endpoint).with_name("wake-owner.json")
-        self.session = None
+        self.binding = None
+        self.previous = None
         self.generation = object()
-        self.opening = None
+        self.opening = set()
+        self.overlapping_opens = False
+        self.recovering = None
         self.requests = {}
 
-    def clear(self):
-        self.session = self.opening = None
+    def revoke_registration(self):
         self.generation = object()
+        self.recovering = None
         with suppress(OSError):
             self.registration.unlink(missing_ok=True)
 
+    def clear(self):
+        self.binding = self.previous = None
+        self.opening.clear()
+        self.overlapping_opens = False
+        self.revoke_registration()
+
+    def forget(self, session):
+        if self.previous and session == self.previous[0]:
+            self.previous = None
+        if self.binding and session == self.binding[0]:
+            self.binding = None
+            self.revoke_registration()
+
+    def publish(self):
+        if not self.binding:
+            return
+        session, cwd = self.binding
+        if project := git_root(cwd):
+            # The directory is private and unique to this launcher process.
+            draft = self.registration.with_suffix(".tmp")
+            draft.write_text(encode({"session_id": session, "project": str(project)}), encoding="utf-8")
+            draft.replace(self.registration)
+
+    def bind(self, binding):
+        if self.binding != binding:
+            self.previous = self.binding
+            self.binding = binding
+            self.revoke_registration()
+        self.publish()
+
     def client(self, message):
-        method = message.get("method")
-        if method in THREAD_OPEN:
-            if method == "thread/start" and (message.get("params") or {}).get("ephemeral") is True:
-                # Background title generation opens a temporary thread on the same connection.
+        method, key = message.get("method"), message.get("id")
+        params = message.get("params") or {}
+        if method in THREAD_OPEN and type(key) in (int, str):
+            # Side chats and temporary helpers share the TUI connection with the main thread.
+            if params.get("ephemeral") is True or (method == "thread/fork" and params.get("attachToSource") is True):
                 return
-            self.clear()
-            self.opening = message.get("id")
-        elif method == "thread/unsubscribe" and (message.get("params") or {}).get("threadId") == self.session:
-            self.clear()
+            if self.opening:
+                self.overlapping_opens = True
+                if self.binding:
+                    self.previous, self.binding = self.binding, None
+            self.opening.add(key)
+            self.revoke_registration()
+        elif method == "thread/unsubscribe":
+            self.forget(params.get("threadId"))
+        elif method == "turn/start":
+            self.recovering = None
+            # A real TUI turn can recover an already verified thread after an abandoned switch.
+            if not self.opening and type(key) in (int, str) and not self.registration.is_file():
+                for binding in (self.binding, self.previous):
+                    if binding and params.get("threadId") == binding[0]:
+                        self.recovering = key, binding
+                        break
 
     def server(self, message):
         key = message.get("id")
@@ -323,48 +369,69 @@ class WakeOwner:
             if waiting is not None and not waiting.done():
                 waiting.set_result(message)
             return False
-        if (message.get("method") == "thread/closed"
-                and (message.get("params") or {}).get("threadId") == self.session):
-            self.clear()
-        if self.opening is None or key != self.opening or "method" in message:
+        if message.get("method") == "thread/closed":
+            self.forget((message.get("params") or {}).get("threadId"))
+        if "method" in message or type(key) not in (int, str):
             return True
-        self.opening = None
+        if self.recovering and key == self.recovering[0]:
+            _, binding = self.recovering
+            self.recovering = None
+            result = message.get("result")
+            turn = result.get("turn") if isinstance(result, dict) else None
+            if isinstance(turn, dict) and isinstance(turn.get("id"), str) and turn["id"] and "error" not in message:
+                if binding in (self.binding, self.previous):
+                    self.bind(binding)
+            return True
+        if key not in self.opening:
+            return True
+        self.opening.remove(key)
+        if self.overlapping_opens:
+            # Response order does not establish which overlapping open the TUI selected.
+            self.overlapping_opens = bool(self.opening)
+            return True
+        if "result" not in message and isinstance(message.get("error"), dict):
+            self.publish()
+            return True
         result = message.get("result")
-        if not isinstance(result, dict) or not isinstance(result.get("thread"), dict):
+        thread = result.get("thread") if isinstance(result, dict) and "error" not in message else None
+        if isinstance(thread, dict) and thread.get("ephemeral") is True:
+            self.publish()
             return True
-        thread = result["thread"]
+        self.bind(self.thread_binding(thread))
+        return True
+
+    @staticmethod
+    def thread_binding(thread):
+        if not isinstance(thread, dict):
+            return None
         session = thread.get("id", "")
         environments = thread.get("environments")
         if environments is not None:
-            if not environments or environments[0].get("environmentId") != "local":
-                return True
+            if (not isinstance(environments, list) or not environments or not isinstance(environments[0], dict)
+                    or environments[0].get("environmentId") != "local"):
+                return None
             cwd = environments[0].get("cwd", "")
         else:
             cwd = thread.get("cwd", "")
         if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not isinstance(session, str) or not session:
-            return True
-        if str(UUID(session)) != session:
-            return True
-        project = git_root(cwd)
-        if project:
-            # The directory is private and unique to this launcher process.
-            draft = self.registration.with_suffix(".tmp")
-            draft.write_text(encode({"session_id": session, "project": str(project)}), encoding="utf-8")
-            draft.replace(self.registration)
-            self.session = session
-        return True
+            return None
+        with suppress(ValueError):
+            if str(UUID(session)) == session:
+                return session, cwd
+        return None
 
     async def forward(self, message, send):
         method, params, key = message["method"], message["params"], message["id"]
-        if not self.session or params.get("threadId") != self.session:
+        if self.opening or not self.binding or not self.registration.is_file() or params.get("threadId") != self.binding[0]:
             raise ValueError("The originating Codex TUI does not own this thread.")
+        session = self.binding[0]
         if method == "thread/read":
-            payload = {"threadId": self.session, "includeTurns": False}
+            payload = {"threadId": session, "includeTurns": False}
         elif method == "thread/queue/add":
             wake_id = params["clientUserMessageId"]
             if str(UUID(wake_id)) != wake_id or params.get("input") != WAKE_INPUT:
                 raise ValueError("Invalid inbox wake request.")
-            payload = {"threadId": self.session, "clientUserMessageId": wake_id, "input": WAKE_INPUT}
+            payload = {"threadId": session, "clientUserMessageId": wake_id, "input": WAKE_INPUT}
         else:
             raise ValueError("Unsupported inbox wake method.")
         internal = WAKE_REQUEST_PREFIX + str(uuid4())
