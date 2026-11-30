@@ -452,6 +452,14 @@ async def relay(websocket, child, questions, connected, owner):
                 questions.await_resolution(key)
 
 
+async def handle_connection(websocket, child, questions, connected, owner):
+    from websockets.exceptions import ConnectionClosedOK
+
+    # A busy-session probe ends after thread/read, without a queue request.
+    with suppress(ConnectionClosedOK):
+        await relay(websocket, child, questions, connected, owner)
+
+
 async def launch(tui_args, server_args):
     from websockets.asyncio.server import unix_serve
 
@@ -465,7 +473,7 @@ async def launch(tui_args, server_args):
         questions = Questions(terminal, endpoint)
         owner = WakeOwner(endpoint)
         connected = asyncio.Event()
-        async with unix_serve(lambda ws: relay(ws, child, questions, connected, owner), path=endpoint,
+        async with unix_serve(lambda ws: handle_connection(ws, child, questions, connected, owner), path=endpoint,
                               origins=[None], max_size=32 * 1024 * 1024):
             child = await asyncio.create_subprocess_exec(
                 "codex", "app-server", *server_args, stdin=asyncio.subprocess.PIPE,

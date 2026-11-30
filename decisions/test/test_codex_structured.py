@@ -101,6 +101,43 @@ class CodexStructuredTests(unittest.TestCase):
         await structured.relay(WebSocket(), SimpleNamespace(stdin=stdin), self.state, connected, self.owner)
         return sent
 
+    def test_busy_probe_can_close_cleanly_and_reconnect_to_same_owner(self):
+        try:
+            from websockets.asyncio.client import unix_connect
+            from websockets.asyncio.server import unix_serve
+        except ImportError:
+            self.skipTest("launcher websocket runtime required")
+
+        async def exercise():
+            connected = asyncio.Event()
+            connected.set()
+            owner = SimpleNamespace(generation=object())
+            generation = owner.generation
+            methods = []
+
+            async def forward(message, send):
+                methods.append(message["method"])
+                return {"id": message["id"], "result": {"thread": {"status": {"type": "active"}}}}
+
+            owner.forward = forward
+            with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+                path = str(Path(directory) / "probe.sock")
+                async def handler(ws):
+                    await structured.handle_connection(ws, None, None, connected, owner)
+
+                with self.assertNoLogs("websockets.server", level="ERROR"):
+                    async with unix_serve(handler, path=path):
+                        for _ in range(2):
+                            async with unix_connect(path=path, uri="ws://localhost" + structured.WAKE_PATH) as ws:
+                                await ws.send(json.dumps({"id": 1, "method": "thread/read"}))
+                                response = json.loads(await asyncio.wait_for(ws.recv(), 2))
+                                self.assertEqual(response["result"]["thread"]["status"]["type"], "active")
+            self.assertEqual(methods, ["thread/read", "thread/read"])
+            self.assertTrue(connected.is_set())
+            self.assertIs(owner.generation, generation)
+
+        asyncio.run(exercise())
+
     def test_standalone_wake_uses_the_connected_tuis_thread_and_inert_queue_input(self):
         session = "019b0000-0000-7000-8000-000000000001"
         other_session = "019b0000-0000-7000-8000-000000000002"
