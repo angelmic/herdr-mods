@@ -183,6 +183,7 @@ WAKE_MESSAGE = "[herdr:decisions:inbox]"
 WAKE_TIMEOUT = 5
 WAKE_CONFIRM_TIMEOUT = 2
 WAKE_BLOCK_REASONS = {"active": "busy", "notLoaded": "not_loaded"}
+WAKE_FAILURE_REASONS = (*WAKE_BLOCK_REASONS.values(), "no_route")
 STANDALONE_RUNTIME = Path("/tmp").resolve()
 STANDALONE_PATH = "/inbox-wake"
 WORK_INSTRUCTIONS = {
@@ -484,7 +485,13 @@ def wake_codex(card, session, session_cwd, wake_id, still_current):
         if len(endpoints) > 1:
             return delivery
         deadline = time.monotonic() + WAKE_TIMEOUT
-        connection = connect_app_server(endpoints[0], STANDALONE_PATH) if endpoints else connect_daemon()
+        if endpoints:
+            connection = connect_app_server(endpoints[0], STANDALONE_PATH)
+        else:
+            try:
+                connection = connect_daemon()
+            except FileNotFoundError:
+                return "no_route"
         with connection as conn:
             if not endpoints:
                 initialize = app_server_request(conn, "initialize", {
@@ -688,7 +695,7 @@ def reply_wake(card, meta, reply):
 def wake_result(card, kind, wake_id, wake):
     state = {"kind": kind, "wake": wake}
     if wake == "failed":
-        for reason in WAKE_BLOCK_REASONS.values():
+        for reason in WAKE_FAILURE_REASONS:
             if load_receipt(wake_receipt(card, wake_id, reason)) == wake_id:
                 state["reason"] = reason
                 break
@@ -742,7 +749,7 @@ def deliver_wake(card, session, session_cwd, wake_id, reply, *, previous_busy=No
     status = wake_codex(card, session, session_cwd, wake_id, still_current)
     if not reserved:
         return wake_result(card, reply["kind"], previous_busy, wake_status(card, session, previous_busy))
-    if status == "failed" or status in WAKE_BLOCK_REASONS.values():
+    if status == "failed" or status in WAKE_FAILURE_REASONS:
         try:
             if status != "failed":
                 write_atomic(wake_receipt(card, wake_id, status), json.dumps(wake_id), durable=True)

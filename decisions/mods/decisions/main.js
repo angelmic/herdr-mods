@@ -37,7 +37,7 @@ function wakeLabel(state) {
   const { wake, work, reason } = state ?? {};
   if (work === "claimed" || work === "blocked") return work;
   if (wake === "confirmed" && work === "unclaimed") return "unclaimed";
-  if (wake === "failed" && ["busy", "not_loaded"].includes(reason)) return reason;
+  if (wake === "failed" && ["busy", "not_loaded", "no_route"].includes(reason)) return reason;
   return wake;
 }
 

@@ -175,6 +175,15 @@ class CodexWakeTests(unittest.TestCase):
                                "note": "private note"}, self.inbox())
         self.assertEqual(self.server.queued, [])
 
+    def test_missing_daemon_without_an_owner_keeps_reply_available_for_pickup(self):
+        card = self.card()
+        with patch.object(guard, "connect_daemon", side_effect=FileNotFoundError):
+            result = guard.record_codex(self.cwd, str(card), SESSION, "Approve choice", "", "", wake=True)
+            self.assertEqual(result, {"kind": "decision", "wake": "failed", "reason": "no_route"})
+        self.assertEqual(self.states()[str(card)]["reason"], "no_route")
+        self.assertEqual(self.server.queued, [])
+        self.assertEqual(self.inbox()[0]["path"], str(card))
+
     def test_unloaded_thread_receipt_skips_automatic_retry_and_allows_manual_retry(self):
         card = self.card()
         self.server.thread["status"]["type"] = "notLoaded"
