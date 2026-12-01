@@ -28,7 +28,9 @@ const pets = card({ question: "Which pets?", options: ["Cat", "Dog", "Fish"], mu
 test("reads a multi-select question page with its ticks", () => {
   assert.deepEqual(readDialog(screen("ask-multi-prechecked.txt")), {
     page: "question",
+    tabs: 3,
     question: "Which colors do you want on the release page?",
+    lines: ["Which colors do you want on the release page?"],
     multi: true,
     cursor: 0,
     options: [
@@ -51,10 +53,11 @@ test("reads a single-select question page", () => {
 test("reads the review page", () => {
   assert.deepEqual(readDialog(screen("ask-review.txt")), {
     page: "review",
+    tabs: 3,
     answers: [
-      { question: "Which colors do you want on the release page?", answer: "\"Red, dark\"" },
-      { question: "Which size?", answer: "Large" },
-      { question: "Which pets?", answer: "Cat" },
+      { question: "Which colors do you want on the release page?", lines: ["Which colors do you want on the release page?"], answer: ["\"Red, dark\""] },
+      { question: "Which size?", lines: ["Which size?"], answer: ["Large"] },
+      { question: "Which pets?", lines: ["Which pets?"], answer: ["Cat"] },
     ],
   });
 });
@@ -141,7 +144,7 @@ test("the last question submits only after the review shows its answer", () => {
   assert.deepEqual(dialogStep(pets, [0], readDialog(screen("ask-multi-last.txt"))), { keys: ["1"], toggled: true });
   assert.deepEqual(dialogStep(pets, [0], review, { toggled: true, acted: true }), { keys: ["1"], submits: true });
   assert.deepEqual(dialogStep(pets, [1], review, { acted: true }), { stop: "mismatch" });
-  assert.deepEqual(dialogStep(pets, [0], null, { acted: true, submitted: true }), { done: true });
+  assert.deepEqual(dialogStep(pets, [0], null, { acted: true, submitted: true }), { closed: true });
   assert.deepEqual(dialogStep(pets, [0], review, { acted: true, submitted: true }), { stop: "mismatch" });
 });
 
@@ -156,4 +159,49 @@ test("a card whose options differ from the dialog's is not answered", () => {
   const other = card({ question: "Which colors do you want on the release page?", options: ["Red", "Green", "Blue"], multi: true, index: 1, count: 3 });
   assert.deepEqual(dialogStep(other, [0], readDialog(screen("ask-multi-first.txt"))),
     { stop: "elsewhere", shown: "Which colors do you want on the release page?" });
+});
+
+const snacks = card({ question: "Which snacks should we order?", options: ["Ice cream", "Chips", "Fruit, fresh"], multi: true, index: 1, count: 1 });
+
+test("a one-question multi-select dialog has its own tab bar and review page", () => {
+  const page = readDialog(screen("ask-one-question.txt"));
+  assert.equal(page.tabs, 1);
+  assert.deepEqual(dialogStep(snacks, [0, 2], page), { keys: ["1", "3"], toggled: true });
+  const ticked = readDialog(screen("ask-one-question.txt").replace("[ ] Ice cream", "[✔] Ice cream").replace("[ ] Fruit, fresh", "[✔] Fruit, fresh"));
+  assert.deepEqual(dialogStep(snacks, [0, 2], ticked, { toggled: true }), { keys: ["right"], acted: true });
+  const review = readDialog(screen("ask-one-review.txt"));
+  assert.deepEqual(review.answers[0].answer, ["\"Fruit, fresh\", Ice cream"]);
+  assert.deepEqual(dialogStep(snacks, [0, 2], review, { toggled: true, acted: true }), { keys: ["1"], submits: true });
+});
+
+test("a card is not answered in a dialog with a different number of questions", () => {
+  const lone = card({ question: "Which pets?", options: ["Cat", "Dog", "Fish"], multi: true, index: 1, count: 1 });
+  assert.deepEqual(dialogStep(lone, [0], readDialog(screen("ask-review.txt"))), { stop: "elsewhere", shown: "" });
+  assert.deepEqual(dialogStep(lone, [0], readDialog(screen("ask-multi-last.txt"))),
+    { stop: "elsewhere", shown: "Which pets?" });
+  const three = { ...snacks, askIndex: 3, askCount: 3 };
+  assert.deepEqual(dialogStep(three, [0], readDialog(screen("ask-one-question.txt"))),
+    { stop: "elsewhere", shown: "Which snacks should we order?" });
+});
+
+test("options that only look alike are different options", () => {
+  const catfish = card({ question: "Which pets?", options: ["Catfish", "Dog", "Fish"], multi: true, index: 3, count: 3 });
+  assert.deepEqual(dialogStep(catfish, [0], readDialog(screen("ask-multi-last.txt"))), { stop: "elsewhere", shown: "Which pets?" });
+  const icecream = card({ question: "Which snacks should we order?", options: ["Icecream", "Chips", "Fruit, fresh"], multi: true, index: 1, count: 1 });
+  assert.deepEqual(dialogStep(icecream, [0, 2], readDialog(screen("ask-one-question.txt"))),
+    { stop: "elsewhere", shown: "Which snacks should we order?" });
+  const review = readDialog(screen("ask-one-review.txt").replace('"Fruit, fresh", Ice cream', '"Fruit, fresh", Icecream'));
+  assert.deepEqual(dialogStep(snacks, [0, 2], review, { acted: true }), { stop: "mismatch" });
+});
+
+test("text wrapped across rows still matches, with or without a space at the break", () => {
+  const wrapped = screen("ask-multi-first.txt").replace("Which colors do you want on the release page?",
+    "Which colors do you want\non the release page?");
+  const colorsCard = card({ question: "Which colors do you want on the release page?", options: ["Red, dark", "Green", "Blue"], multi: true, index: 1, count: 3 });
+  assert.deepEqual(dialogStep(colorsCard, [1], readDialog(wrapped)), { keys: ["2"], toggled: true });
+  const cjk = card({ question: "要先處理哪些審查節點的設定？", options: ["Red, dark", "Green", "Blue"], multi: true, index: 1, count: 3 });
+  const cjkScreen = screen("ask-multi-first.txt").replace("Which colors do you want on the release page?", "要先處理哪些審查\n節點的設定？");
+  assert.deepEqual(dialogStep(cjk, [1], readDialog(cjkScreen)), { keys: ["2"], toggled: true });
+  const spaced = card({ question: "要先處理哪些審 查節點的設定？", options: ["Red, dark", "Green", "Blue"], multi: true, index: 1, count: 3 });
+  assert.equal(dialogStep(spaced, [1], readDialog(cjkScreen)).stop, "elsewhere");
 });

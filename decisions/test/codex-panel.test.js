@@ -581,8 +581,12 @@ const askCard = (fields) => parse([
 ].join("\n"), `/repo/.decisions/ask-${fields.index}.md`);
 
 // A session whose dialog screens come one after another; each press of keys moves to the next.
-function dialogSession(screens, { perRead = false, cards = panelCards } = {}) {
+// `received` maps each question to the answer Claude gets on Submit: the session's hook then
+// archives the batch to done/, which is how the panel learns the answers were taken.
+function dialogSession(screens, { perRead = false, cards = panelCards, received = null } = {}) {
   const pressed = [], written = [], sent = [];
+  const files = new Map(cards.map((c) => [c.path, c.text]));
+  const done = (path) => path.replace("/.decisions/", "/.decisions/done/");
   let shown = 0;
   Object.assign(runtime, {
     panes: () => [], spaces: () => [],
@@ -592,11 +596,20 @@ function dialogSession(screens, { perRead = false, cards = panelCards } = {}) {
         if (perRead) shown += 1;
         return { code: 0, stdout };
       }
-      if (args[0] === "keys") { pressed.push(args.slice(2)); if (!perRead) shown += 1; return { code: 0 }; }
+      if (args[0] === "keys") {
+        const onReview = screens[Math.min(shown, screens.length - 1)].includes("Review your answers");
+        if (received && onReview && args.slice(2).join() === "1") {
+          for (const c of cards) {
+            files.delete(c.path);
+            files.set(done(c.path), `${c.text.replace("status: pending", "status: decided")}`.replace("---\n", `---\ndecision: ${JSON.stringify(received[c.item.question] ?? "")}\n`));
+          }
+        }
+        pressed.push(args.slice(2)); if (!perRead) shown += 1; return { code: 0 };
+      }
       if (args[0] === "send") sent.push(args.slice(2));
       return { code: 0 };
     },
-    readTextFile: async (path) => cards.find((c) => c.path === path).text,
+    readTextFile: async (path) => files.get(path) ?? null,
     writeTextFile: async (path, text) => { written.push({ path, text }); },
   });
   const panel = new Decisions();
@@ -615,7 +628,7 @@ const panelCards = [
 ].map((fields) => {
   const item = askCard(fields);
   item.key = item.id;
-  return { item, path: item.path, text: `---\ntitle: ${item.title}\nstatus: pending\n---\n` };
+  return { item, path: item.path, text: `---\ntitle: ${item.title}\nstatus: pending\nask_id: toolu_1\n---\n` };
 });
 
 test("a multi-select card toggles only what differs from the dialog, then moves on", async () => {
@@ -637,7 +650,7 @@ test("a multi-select card toggles only what differs from the dialog, then moves 
 
 test("a later card in a multi-select batch answers the question the dialog shows, without the in-order rule", async () => {
   const { panel, pressed, cx } = dialogSession([screen("ask-multi-last.txt"), screen("ask-multi-last.txt").replace("[ ] Dog", "[✔] Dog"),
-    screen("ask-review.txt").replace("→ Cat", "→ Dog"), screen("ask-closed.txt")]);
+    screen("ask-review.txt").replace("→ Cat", "→ Dog"), screen("ask-closed.txt")], { received: { "Which pets?": "Dog" } });
   const pets = panelCards[2].item;
   panel.togglePick(pets, 1, cx);
   panel.decide(pets, "", cx);
@@ -689,7 +702,7 @@ test("a batch of single-select questions keeps the number keys and the in-order 
   const cards = [1, 2].map((index) => {
     const item = askCard({ question: `Q${index}?`, options: ["A", "B"], multi: false, index });
     item.key = item.id;
-    return { item, path: item.path, text: `---\ntitle: ${item.title}\nstatus: pending\n---\n` };
+    return { item, path: item.path, text: `---\ntitle: ${item.title}\nstatus: pending\nask_id: toolu_1\n---\n` };
   });
   const { panel, pressed, cx } = dialogSession(["no dialog is read for these"], { cards });
   panel.decide(cards[1].item, "B", cx);
@@ -721,4 +734,34 @@ test("a stop is shown as itself and outlasts the refresh that follows", async ()
   panel.fixedRoots = [];
   panel.publish({ on: null, first: false }, cx);
   assert.match(panel.message, /dialog is on "Which colors/);
+});
+
+test("a dialog gone after Submit is not reported answered until Claude's answer is archived", async () => {
+  const screens = [screen("ask-review.txt").replace("→ Cat", "→ Dog"), screen("ask-closed.txt")];
+  const pets = panelCards[2].item;
+  const unconfirmed = dialogSession(screens);
+  unconfirmed.panel.togglePick(pets, 1, unconfirmed.cx);
+  unconfirmed.panel.decide(pets, "", unconfirmed.cx);
+  await unconfirmed.cx.done;
+  assert.deepEqual(unconfirmed.pressed, [["1"]]);
+  assert.match(unconfirmed.panel.message, /hasn't confirmed/);
+  assert.equal(unconfirmed.panel.notifications.get(pets.key), undefined);
+  const confirmed = dialogSession(screens, { received: { "Which pets?": "Dog" } });
+  confirmed.panel.togglePick(pets, 1, confirmed.cx);
+  confirmed.panel.decide(pets, "", confirmed.cx);
+  await confirmed.cx.done;
+  assert.deepEqual(confirmed.pressed, [["1"]]);
+  assert.equal(confirmed.panel.notifications.get(pets.key), "confirmed");
+});
+
+test("a card that is no longer pending for its dialog gets no keys", async () => {
+  const [colors] = panelCards.map((c) => c.item);
+  const stale = dialogSession([screen("ask-multi-prechecked.txt")], {
+    cards: [{ ...panelCards[0], text: panelCards[0].text.replace("ask_id: toolu_1", "ask_id: toolu_2") }],
+  });
+  stale.panel.togglePick(colors, 1, stale.cx);
+  stale.panel.decide(colors, "", stale.cx);
+  await stale.cx.done;
+  assert.deepEqual(stale.pressed, []);
+  assert.match(stale.panel.message, /no longer belongs/);
 });

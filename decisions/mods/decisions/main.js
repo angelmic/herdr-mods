@@ -15,7 +15,7 @@ import {
   Accordion, AccordionItem, AccordionHeader, AccordionPanel, AccordionTrigger,
 } from "gpui-base";
 import { parse, withMeta, decisionHeader, decidedMeta, segments, answerKeys, PENDING, DECIDED, APPROVED, REJECTED, ASKED, CODEX, CODEX_STRUCTURED } from "./decision-file.js";
-import { readDialog, dialogStep, answerText } from "./dialog.js";
+import { readDialog, dialogStep, answerText, isAnswer } from "./dialog.js";
 import { strings } from "./strings.js";
 import { bySpace } from "./groups.js";
 import { addressOf, requesterLabel, placesOf, newlyPending } from "./places.js";
@@ -236,6 +236,22 @@ export default class Decisions extends View {
     cx.notify();
   }
 
+  // The card file as it stands now, or null once it is gone (the hook archives answered cards).
+  async cardText(item, path = item.path) {
+    if (item.wsl !== undefined) return (await readWslCard(exec, { ...item, path }))?.text ?? null;
+    return readTextFile(path, { on: item.on ?? null });
+  }
+
+  // What Claude received for this card: the session's PostToolUse hook archives the card to done/
+  // with the answer. Null while the card is still pending or archived by another dialog.
+  async received(item) {
+    if (await this.cardText(item) !== null) return null;
+    const at = Math.max(item.path.lastIndexOf("/"), item.path.lastIndexOf("\\"));
+    const done = `${item.path.slice(0, at + 1)}done${item.path[at]}${item.path.slice(at + 1)}`;
+    const card = parse(await this.cardText(item, done) ?? "", done);
+    return card?.askId === item.askId && card.status === DECIDED ? card.decision : null;
+  }
+
   // Reads the dialog, presses the keys it calls for, and reads again, until the card's answer is in.
   // Stops without pressing more when the dialog shows something else: no key is sent twice blindly.
   async answerOnScreen(item, picked, run, cx) {
@@ -246,14 +262,33 @@ export default class Decisions extends View {
       return r.stdout;
     };
     const stopped = (step) => Object.assign(new Error(this.text.dialogStopped(step)), { dialogStop: true });
+    // The hook archives a dialog's cards when a new dialog starts, so a card still pending with its
+    // ask_id belongs to the dialog on screen.
+    const stillAsked = async () => {
+      if (item.wsl !== undefined) return this.pendingWslCard(item);
+      const card = parse(await this.cardText(item) ?? "", item.path);
+      if (card?.status !== PENDING || card.askId !== item.askId) throw stopped({ stop: "stale" });
+    };
     // A step reads only the screen and what was sent, so a screen still redrawing asks for no new
     // key: keep reading it for a while before calling the stop final.
     let screen = await read(), progress = {}, sent = 0, waited = 0;
     while (sent <= 4) {
       const step = dialogStep(item, picked, readDialog(screen), progress);
       if (step.done) return;
+      if (step.closed) {
+        for (let wait = 0; wait < 20; wait++) {
+          const answer = await this.received(item);
+          if (answer !== null) {
+            if (isAnswer(item, picked, [answer])) return;
+            throw stopped({ stop: "mismatch" });
+          }
+          await cx.sleep(200);
+        }
+        throw stopped({ stop: "unconfirmed" });
+      }
       if (step.stop && (!sent || waited >= 14)) throw stopped(step);
       if (step.stop) { waited += 1; await cx.sleep(150); screen = await read(); continue; }
+      if (!sent || step.submits) await stillAsked();
       await run(["keys", item.requester, ...step.keys]);
       progress = { toggled: progress.toggled || step.toggled, acted: progress.acted || step.acted, submitted: step.submits };
       sent += 1; waited = 0;

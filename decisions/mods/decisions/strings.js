@@ -109,6 +109,8 @@ const en = {
   dialogStopped: ({ stop, shown }) => ({
     unreadable: "Couldn't find the question dialog in that session. Answer it in the terminal.",
     custom: "The dialog's own-answer row (Type something) is in use, so a key could type into it. Answer in the terminal.",
+    stale: "This card no longer belongs to the dialog on screen (answered, or a new question started). No key was pressed.",
+    unconfirmed: "Submit was pressed, but Claude hasn't confirmed the answers yet. Check the terminal before answering again.",
     elsewhere: shown
       ? `The session's dialog is on "${shown}" now. Answer that one first, or answer in the terminal.`
       : "The session's dialog is on its review page. Answer in the terminal.",
@@ -223,6 +225,8 @@ const zhTW = {
   dialogStopped: ({ stop, shown }) => ({
     unreadable: "在那個 session 找不到選擇題對話框，請到終端回答",
     custom: "對話框的自訂回答欄（Type something）正在使用，按鍵可能會被打進去，請到終端回答",
+    stale: "這張卡片已不屬於畫面上的對話框（已回答，或已換新的題目），沒有按任何鍵",
+    unconfirmed: "已按下送出，但還沒看到 Claude 確認收到答案，請先到終端確認，不要重送",
     elsewhere: shown
       ? `對話框目前在問「${shown}」，請先回答那一題，或到終端回答`
       : "對話框目前在確認頁，請到終端回答",
