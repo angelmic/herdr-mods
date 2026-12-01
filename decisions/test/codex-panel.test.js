@@ -581,14 +581,19 @@ const askCard = (fields) => parse([
 ].join("\n"), `/repo/.decisions/ask-${fields.index}.md`);
 
 // A session whose dialog screens come one after another; each press of keys moves to the next.
-function dialogSession(screens) {
-  const pressed = [], written = [];
+function dialogSession(screens, { perRead = false, cards = panelCards } = {}) {
+  const pressed = [], written = [], sent = [];
   let shown = 0;
   Object.assign(runtime, {
     panes: () => [], spaces: () => [],
     hc: async (args) => {
-      if (args[0] === "read") return { code: 0, stdout: screens[Math.min(shown, screens.length - 1)] };
-      if (args[0] === "keys") { pressed.push(args.slice(2)); shown += 1; return { code: 0 }; }
+      if (args[0] === "read") {
+        const stdout = screens[Math.min(shown, screens.length - 1)];
+        if (perRead) shown += 1;
+        return { code: 0, stdout };
+      }
+      if (args[0] === "keys") { pressed.push(args.slice(2)); if (!perRead) shown += 1; return { code: 0 }; }
+      if (args[0] === "send") sent.push(args.slice(2));
       return { code: 0 };
     },
     readTextFile: async (path) => panelCards.find((c) => c.path === path).text,
@@ -598,9 +603,9 @@ function dialogSession(screens) {
   panel.text = strings("en");
   panel.busy = new Set(); panel.notes = new Map(); panel.rejecting = new Set(); panel.toggled = new Set();
   panel.refresh = () => {};
-  panel.projects = [{ items: panelCards.map((c) => c.item) }];
+  panel.projects = [{ items: cards.map((c) => c.item) }];
   const cx = { notify() {}, sleep: async () => {}, spawn(work) { this.done = work(cx); } };
-  return { panel, pressed, written, cx };
+  return { panel, pressed, written, sent, cx };
 }
 
 const panelCards = [
@@ -647,4 +652,73 @@ test("a dialog on another question gets no keys", async () => {
   await cx.done;
   assert.deepEqual(pressed, []);
   assert.match(panel.message, /dialog is on "Which colors do you want on the release page\?" now/);
+});
+
+test("a dialog still redrawing after the keys is read again, not answered again", async () => {
+  const prechecked = screen("ask-multi-prechecked.txt");
+  const halfway = prechecked.replace("[✔] Red, dark", "[ ] Red, dark");
+  const toggled = halfway.replace("[ ] Green", "[✔] Green").replace("[ ] Blue", "[✔] Blue");
+  const { panel, pressed, cx } = dialogSession([prechecked, halfway, halfway, toggled, screen("ask-single-middle.txt")], { perRead: true });
+  const [colors] = panelCards.map((c) => c.item);
+  panel.togglePick(colors, 1, cx);
+  panel.togglePick(colors, 2, cx);
+  panel.decide(colors, "", cx);
+  await cx.done;
+  assert.deepEqual(pressed, [["1", "2", "3"], ["right"]]);
+});
+
+test("one session takes one answer at a time, and ticks hold while it is sent", async () => {
+  const { panel, pressed, cx } = dialogSession([screen("ask-multi-prechecked.txt")]);
+  const [colors, size] = panelCards.map((c) => c.item);
+  let release;
+  cx.sleep = () => new Promise((resolve) => { release = resolve; });
+  panel.togglePick(colors, 1, cx);
+  panel.decide(colors, "", cx);
+  const first = cx.done;
+  await new Promise((resolve) => setImmediate(resolve));
+  panel.decide(size, "Large", cx);
+  panel.togglePick(colors, 2, cx);
+  assert.deepEqual([...panel.pickedOf(colors)], [1]);
+  assert.deepEqual(pressed, [["1", "2"]]);
+  cx.sleep = async () => {};
+  release();
+  await first;
+});
+
+test("a batch of single-select questions keeps the number keys and the in-order rule", async () => {
+  const cards = [1, 2].map((index) => {
+    const item = askCard({ question: `Q${index}?`, options: ["A", "B"], multi: false, index });
+    item.key = item.id;
+    return { item, path: item.path, text: `---\ntitle: ${item.title}\nstatus: pending\n---\n` };
+  });
+  const { panel, pressed, cx } = dialogSession(["no dialog is read for these"], { cards });
+  panel.decide(cards[1].item, "B", cx);
+  assert.match(panel.message, /answer "Q1\?" first/);
+  assert.deepEqual(pressed, []);
+  panel.decide(cards[0].item, "B", cx);
+  await cx.done;
+  assert.deepEqual(pressed, [["2"]]);
+});
+
+test("rejecting a multi-select card closes the dialog and says why", async () => {
+  const { panel, pressed, sent, cx } = dialogSession([screen("ask-multi-prechecked.txt")]);
+  const [colors] = panelCards.map((c) => c.item);
+  panel.notes.set(colors.key, { value: () => "not now" });
+  panel.decide(colors, "rejected", cx);
+  await cx.done;
+  assert.deepEqual(pressed, [["esc"]]);
+  assert.match(sent[0][0], /I rejected .*Reason: not now/);
+});
+
+test("a stop is shown as itself and outlasts the refresh that follows", async () => {
+  const { panel, pressed, cx } = dialogSession([screen("ask-multi-first.txt")]);
+  const size = panelCards[1].item;
+  panel.decide(size, "Large", cx);
+  await cx.done;
+  assert.deepEqual(pressed, []);
+  assert.doesNotMatch(panel.message, /Could not record/);
+  panel.refresher = { snapshot: () => ({ projects: [], warnings: [] }), loaded: true };
+  panel.fixedRoots = [];
+  panel.publish({ on: null, first: false }, cx);
+  assert.match(panel.message, /dialog is on "Which colors/);
 });

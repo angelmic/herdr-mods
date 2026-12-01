@@ -83,7 +83,7 @@ def title_of(question):
     return first if len(first) <= TITLE_MAX else first[: TITLE_MAX - 1] + "…"
 
 
-def render(question, terminal, now, ask_id, index, count):
+def render(question, terminal, now, ask_id, index, count, any_multi=False):
     labels = [one_line(o.get("label")) for o in question.get("options", []) if one_line(o.get("label"))]
     head = [
         "---",
@@ -102,7 +102,8 @@ def render(question, terminal, now, ask_id, index, count):
     ]
     body = [str(question.get("question") or "").strip(), ""]
     if count > 1:
-        body += [f"第 {index}／{count} 題，請依序回答。", ""]
+        # With a multi-select question the panel reads the dialog, so it can skip what the terminal answered.
+        body += [f"第 {index}／{count} 題。" if any_multi else f"第 {index}／{count} 題，請依序回答。", ""]
     for option in question.get("options", []):
         label = one_line(option.get("label"))
         if label:
@@ -124,9 +125,10 @@ def on_pre(event, folder, terminal):
     ask_id = event.get("tool_use_id") or datetime.now().strftime("%H%M%S%f")
     now = datetime.now()
     folder.mkdir(exist_ok=True)
+    any_multi = any(q.get("multiSelect") for q in questions)
     for n, question in enumerate(questions, 1):
         path = folder / f"{now:%Y-%m-%d}-ask-{now:%H%M%S}-{n}.md"
-        path.write_text(render(question, terminal, now, ask_id, n, len(questions)), encoding="utf-8")
+        path.write_text(render(question, terminal, now, ask_id, n, len(questions), any_multi), encoding="utf-8")
 
 
 def on_post(event, folder, terminal):

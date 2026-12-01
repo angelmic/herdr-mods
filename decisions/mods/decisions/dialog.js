@@ -3,11 +3,12 @@
 //
 // The dialog shows one question per tab. On a multi-select question a number key toggles that
 // option and "right" moves on; on a single-select one a number key picks and moves on. After the
-// last question comes a review page whose "1" submits every answer.
+// last question comes a review page whose "1" submits every answer. The extra "Type something"
+// row takes typed text: a number key pressed while the cursor is on it becomes its text.
 
 const TAB_BAR = /^\s*←.*→\s*$/;
 const RULE = /^\s*[─━]{3,}/;
-const OPTION = /^\s{0,4}(?:[❯›>]\s*)?(\d+)\.\s+(?:\[(.)\]\s+)?(.*?)\s*$/;
+const OPTION = /^\s{0,4}([❯›>]\s*)?(\d+)\.\s+(?:\[([ ✔✓xX×])\]\s+)?(.*?)\s*$/;
 const REVIEW = "Review your answers";
 
 const squash = (text) => String(text ?? "").replace(/\s+/g, "");
@@ -17,10 +18,23 @@ export function answerText(labels) {
   return labels.map((label) => (label.includes(",") ? `"${label}"` : label)).join(", ");
 }
 
+/** The labels in an answer text, the inverse of answerText. */
+export function answerLabels(text) {
+  const labels = [], s = String(text ?? "").trim();
+  for (let at = 0; at < s.length;) {
+    const quoted = s[at] === '"';
+    const close = quoted ? s.indexOf('", ', at + 1) : s.indexOf(", ", at);
+    const end = close >= 0 ? close : quoted && s.endsWith('"') ? s.length - 1 : s.length;
+    labels.push(s.slice(quoted ? at + 1 : at, end));
+    at = end + (quoted ? 3 : 2);
+  }
+  return labels;
+}
+
 /**
  * What the dialog at the bottom of a terminal shows: `{ page: "question", question, multi,
- * options: [{ label, checked }] }`, `{ page: "review", answers: [{ question, answer }] }`, or null
- * when no dialog is open.
+ * cursor, options: [{ label, checked }] }`, `{ page: "review", answers: [{ question, answer }] }`,
+ * or null when no dialog is open at the bottom of the screen.
  */
 export function readDialog(screen) {
   const lines = String(screen ?? "").replace(/\r/g, "").split("\n");
@@ -31,34 +45,44 @@ export function readDialog(screen) {
   if (bar < 0) return null;
   const body = lines.slice(bar + 1, end);
   if (body.some((line) => line.trim() === REVIEW)) return readReview(body);
-  // The key hints end the screen while a question is open; a narrow pane wraps them.
+  // One rule separates the options from "Chat about this" and the key hints, which end the
+  // screen and wrap in a narrow pane. A second rule means the tab bar belongs to an older dialog.
+  const rules = body.filter((line) => RULE.test(line)).length;
+  const after = body.slice(body.findIndex((line) => RULE.test(line)) + 1).filter((line) => line.trim());
   const footer = lines.slice(Math.max(bar + 1, end - 2), end).join(" ").replace(/\s+/g, " ");
-  return /cancel\s*$/.test(lines[end - 1]) && footer.includes("Esc to cancel") ? readQuestion(body) : null;
+  const open = rules === 1 && after.length <= 3 && /cancel\s*$/.test(lines[end - 1]) && footer.includes("Esc to cancel");
+  return open ? readQuestion(body.slice(0, body.findIndex((line) => RULE.test(line)))) : null;
 }
 
-function readQuestion(body) {
-  const question = [], options = [];
-  let multi = false;
-  for (const line of body) {
-    if (RULE.test(line)) break;
-    const match = OPTION.exec(line);
-    if (match && Number(match[1]) === options.length + 1) {
-      if (match[2] !== undefined) multi = true;
-      options.push({ label: match[3], checked: match[2] !== undefined && match[2] !== " " });
-    } else if (!options.length && line.trim()) question.push(line.trim());
+// The options are the last run numbered from 1, so a numbered list inside the question stays text.
+function readQuestion(lines) {
+  const marks = lines.map((line) => OPTION.exec(line));
+  let start = marks.length - 1;
+  while (start >= 0 && marks[start]?.[2] !== "1") start--;
+  if (start < 0) return null;
+  const options = [];
+  let multi = false, cursor = -1;
+  for (const m of marks.slice(start)) {
+    if (!m || Number(m[2]) !== options.length + 1) continue;
+    if (m[1]) cursor = options.length;
+    if (m[3] !== undefined) multi = true;
+    options.push({ label: m[4], checked: m[3] !== undefined && m[3] !== " " });
   }
-  return options.length ? { page: "question", question: question.join(" "), multi, options } : null;
+  const question = lines.slice(0, start).map((line) => line.trim()).filter(Boolean).join(" ");
+  return { page: "question", question, multi, cursor, options };
 }
 
 function readReview(body) {
   const answers = [];
-  let field = null;
+  let field = null, submit = false;
   const start = body.findIndex((l) => l.trim() === REVIEW) + 1;
   for (const [at, line] of body.slice(start).entries()) {
     const text = line.trim();
-    if (OPTION.test(line)) {
-      if (!/^\d+\.\s+Cancel$/.test(text.replace(/^[❯›>]\s*/, ""))) continue;
-      return answers.length && start + at === body.length - 1 ? { page: "review", answers } : null;
+    const option = OPTION.exec(line);
+    if (option) {
+      if (option[2] === "1" && option[4] === "Submit answers") submit = true;
+      if (option[4] !== "Cancel") continue;
+      return submit && answers.length && start + at === body.length - 1 ? { page: "review", answers } : null;
     }
     if (text.startsWith("● ")) { answers.push({ question: text.slice(2).trim(), answer: "" }); field = "question"; }
     else if (text.startsWith("→ ") && answers.length) { answers.at(-1).answer = text.slice(2).trim(); field = "answer"; }
@@ -73,12 +97,15 @@ function isThisQuestion(item, dialog) {
       && squash(label).startsWith(squash(dialog.options[i].label)));
 }
 
+const sameLabels = (a, b) => JSON.stringify(a.map(squash).sort()) === JSON.stringify(b.map(squash).sort());
+
 /**
  * The next keys that answer `item` with the options at `picked` (positions in item.options),
  * judged from what the dialog shows now. `progress` says what earlier steps did. Returns
  * `{ keys, toggled | acted | submits }`, `{ done: true }`, or `{ stop, shown? }`: "unreadable" when
- * no dialog shows, "elsewhere" when it shows another question, "mismatch" when it didn't take the
- * keys as expected. A stop means no more keys: the person answers in the terminal.
+ * no dialog shows, "elsewhere" when it shows another question, "custom" when its "Type something"
+ * row is in use, "mismatch" when it didn't take the keys as expected. A stop means no more keys:
+ * the person answers in the terminal.
  */
 export function dialogStep(item, picked, dialog, progress = {}) {
   const last = item.askIndex === item.askCount;
@@ -86,15 +113,18 @@ export function dialogStep(item, picked, dialog, progress = {}) {
   if (!dialog) return { stop: progress.acted ? "mismatch" : "unreadable" };
   if (dialog.page === "review") {
     if (!last) return progress.acted ? { done: true } : { stop: "elsewhere", shown: "" };
+    // The review lists ticks in the order they were made, so compare them as a set.
     const mine = dialog.answers.find((a) => squash(a.question) === squash(item.question));
-    const expected = answerText(picked.map((i) => item.options[i]));
-    return mine && squash(mine.answer) === squash(expected) ? { keys: ["1"], submits: true } : { stop: "mismatch" };
+    const ok = mine && sameLabels(answerLabels(mine.answer), picked.map((i) => item.options[i]));
+    return ok ? { keys: ["1"], submits: true } : { stop: "mismatch" };
   }
   if (!isThisQuestion(item, dialog)) {
     if (progress.acted) return last ? { stop: "mismatch" } : { done: true };
     return { stop: "elsewhere", shown: dialog.question };
   }
   if (progress.acted) return { stop: "mismatch" };
+  const extra = dialog.options.slice(item.options.length);
+  if (dialog.cursor >= item.options.length || extra.some((o) => o.checked)) return { stop: "custom" };
   if (!item.multiSelect) return { keys: [String(picked[0] + 1)], acted: true };
   if (!dialog.multi) return { stop: "mismatch" };
   const toggles = item.options.map((_, i) => i).filter((i) => dialog.options[i].checked !== picked.includes(i));

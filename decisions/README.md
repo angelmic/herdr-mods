@@ -214,7 +214,7 @@ Register the same command for three events in `~/.claude/settings.json`:
 - Several questions in one call must be answered in order on the panel; the dialog asks them one
   after another.
 - When one of them is multi-select, the panel reads the session's dialog with `hc read` before each
-  key: it answers the question the dialog shows (so questions answered in the terminal can be
+  step: it answers the question the dialog shows (so questions answered in the terminal can be
   skipped), toggles only the options that differ from your ticks, and presses "Submit answers"
   only after the review page shows your answer. If the dialog shows anything else, it stops and
   asks you to answer in the terminal.

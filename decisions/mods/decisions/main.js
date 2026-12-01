@@ -26,6 +26,7 @@ import { isWindowsPath } from "./wsl-panes.js";
 import { panes, spaces, machines, window, focused, props, layout, exec, hc, readTextFile, writeTextFile, watchFolder, theme, settings, notify, setBadge, checking, run } from "herdr";
 
 const REFRESH_MS = 15000;
+const MESSAGE_MS = 8000;
 const RAIL_PX = 44;
 const OPEN_PX = 340;
 const NARROW_BELOW = 120;
@@ -38,7 +39,7 @@ const isPending = (item) => item.status === PENDING;
 
 function matchesDisplayedCard(item, current) {
   return addressOf(item.on, current.requester) === item.requester
-    && ["title", "created", "source", "body", "askId", "askIndex", "askCount"].every((key) => current[key] === item[key])
+    && ["title", "created", "source", "body", "askId", "askIndex", "askCount", "question", "multiSelect"].every((key) => current[key] === item[key])
     && JSON.stringify(current.options) === JSON.stringify(item.options);
 }
 
@@ -83,7 +84,7 @@ export default class Decisions extends View {
   // One machine's read landed: show every machine's last read, and announce what is new.
   publish({ on, first }, cx) {
     const { projects, warnings } = this.refresher.snapshot();
-    this.message = null;
+    if (Date.now() >= (this.keepMessageUntil ?? 0)) this.message = null;
     for (const project of projects) if (project.found && !project.wsl) this.watch(project.dir, project.on, cx);
     if (!this.fixedRoots) this.announce(projects, new Set(first ? [on] : []));
     this.projects = projects;
@@ -229,6 +230,7 @@ export default class Decisions extends View {
   }
 
   togglePick(item, at, cx) {
+    if (this.busy.has(item.key)) return;
     const picked = this.pickedOf(item);
     if (picked.has(at)) picked.delete(at); else picked.add(at);
     cx.notify();
@@ -243,17 +245,21 @@ export default class Decisions extends View {
       if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
       return r.stdout;
     };
-    let screen = await read(), progress = {};
-    for (let round = 0; round < 6; round++) {
+    const stopped = (step) => Object.assign(new Error(this.text.dialogStopped(step)), { dialogStop: true });
+    // A step reads only the screen and what was sent, so a screen still redrawing asks for no new
+    // key: keep reading it for a while before calling the stop final.
+    let screen = await read(), progress = {}, sent = 0, waited = 0;
+    while (sent <= 4) {
       const step = dialogStep(item, picked, readDialog(screen), progress);
       if (step.done) return;
-      if (step.stop) throw new Error(this.text.dialogStopped(step));
+      if (step.stop && (!sent || waited >= 14)) throw stopped(step);
+      if (step.stop) { waited += 1; await cx.sleep(150); screen = await read(); continue; }
       await run(["keys", item.requester, ...step.keys]);
       progress = { toggled: progress.toggled || step.toggled, acted: progress.acted || step.acted, submitted: step.submits };
-      const before = screen;
-      for (let wait = 0; wait < 12 && screen === before; wait++) { await cx.sleep(150); screen = await read(); }
+      sent += 1; waited = 0;
+      await cx.sleep(150); screen = await read();
     }
-    throw new Error(this.text.dialogStopped({ stop: "mismatch" }));
+    throw stopped({ stop: "mismatch" });
   }
 
   // A mirrored AskUserQuestion is answered in the dialog the session is showing: the option's
@@ -268,8 +274,10 @@ export default class Decisions extends View {
       if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
     };
     const answering = decision !== REJECTED && !note;
+    const onScreen = answering && this.readsDialog(item) && picked.length > 0
+      && picked.every((i) => i >= 0 && i <= 8 && i < item.options.length);
     const keys = answering && !this.readsDialog(item) ? answerKeys(item, decision) : null;
-    if (answering && this.readsDialog(item)) await this.answerOnScreen(item, picked, run, cx);
+    if (onScreen) await this.answerOnScreen(item, picked, run, cx);
     else if (keys) await run(["keys", item.requester, ...keys]);
     else {
       await run(["keys", item.requester, "esc"]);
@@ -279,8 +287,10 @@ export default class Decisions extends View {
   }
 
   decide(item, decision, cx) {
-    if (this.busy.has(item.key)) return;
     const asked = item.source === ASKED && Boolean(item.requester);
+    // Keys for one session go one answer at a time, or two answers could interleave in its dialog.
+    const session = asked ? `session:${item.requester}` : null;
+    if (this.busy.has(item.key) || (session && this.busy.has(session))) return;
     // Without reading the dialog, its number keys answer whichever question it shows: keep order.
     const earlier = asked && !this.readsDialog(item)
       && this.batchOf(item).find((o) => o.askIndex < item.askIndex && isPending(o));
@@ -291,6 +301,7 @@ export default class Decisions extends View {
       decision = answerText(picked.map((i) => item.options[i]));
     }
     this.busy.add(item.key);
+    if (session) this.busy.add(session);
     const note = (this.notes.get(item.key)?.value() ?? "").trim();
     cx.spawn(async (cx) => {
       try {
@@ -318,8 +329,12 @@ export default class Decisions extends View {
           this.message = await this.tell(item, decision, note);
         }
         this.notes.delete(item.key); this.rejecting.delete(item.key); this.picked.delete(this.draftKey(item));
-      } catch (e) { this.message = this.text.writeFailed(e.message ?? e); }
-      finally { this.busy.delete(item.key); this.refresh(cx); cx.notify(); }
+      } catch (e) { this.message = e.dialogStop ? e.message : this.text.writeFailed(e.message ?? e); }
+      finally {
+        this.busy.delete(item.key); if (session) this.busy.delete(session);
+        this.keepMessageUntil = Date.now() + MESSAGE_MS;
+        this.refresh(cx); cx.notify();
+      }
     });
     cx.notify();
   }
@@ -469,7 +484,7 @@ export default class Decisions extends View {
     const rejecting = this.rejecting.has(item.key);
     const text = this.text, pending = isPending(item), open = pending !== this.toggled.has(item.key), busy = this.busy.has(item.key);
     const choices = item.options.length ? item.options : [APPROVED];
-    const multi = item.source === ASKED && item.multiSelect;
+    const multi = item.source === ASKED && item.multiSelect && Boolean(item.requester);
     const picks = this.picked.get(this.draftKey(item)) ?? new Set();
     const codex = item.source === CODEX;
     const structured = item.source === CODEX_STRUCTURED;

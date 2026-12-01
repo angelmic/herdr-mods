@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { readDialog, dialogStep, answerText } from "../mods/decisions/dialog.js";
+import { readDialog, dialogStep, answerText, answerLabels } from "../mods/decisions/dialog.js";
 import { parse } from "../mods/decisions/decision-file.js";
 
 const screen = (name) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8");
@@ -30,6 +30,7 @@ test("reads a multi-select question page with its ticks", () => {
     page: "question",
     question: "Which colors do you want on the release page?",
     multi: true,
+    cursor: 0,
     options: [
       { label: "Red, dark", checked: true },
       { label: "Green", checked: false },
@@ -70,6 +71,47 @@ test("a dialog left in the history above the prompt reads as none", () => {
 test("answers read the way Claude reports them: labels with a comma quoted", () => {
   assert.equal(answerText(["Red, dark", "Green"]), "\"Red, dark\", Green");
   assert.equal(answerText(["Large"]), "Large");
+  for (const labels of [["Red, dark", "Green"], ["Green", "Red, dark"], ["Large"], ["A, b", "C, d"]]) {
+    assert.deepEqual(answerLabels(answerText(labels)), labels);
+  }
+});
+
+test("an older dialog in the history above another prompt reads as none", () => {
+  const prompt = "\n────────────────\n Run this command?\n\n❯ 1. Yes\n  2. No\n\n Enter to confirm · Esc to cancel\n";
+  assert.equal(readDialog(screen("ask-multi-first.txt") + prompt), null);
+});
+
+test("a review page without Submit answers reads as none", () => {
+  const review = screen("ask-review.txt").replace("❯ 1. Submit answers\n  2. Cancel", "❯ 1. Cancel");
+  assert.equal(readDialog(review), null);
+});
+
+test("the review lists ticks in the order they were made, and it still submits", () => {
+  const review = readDialog(screen("ask-review.txt").replace("→ Cat", "→ Fish, Cat"));
+  assert.deepEqual(dialogStep(pets, [0, 2], review, { acted: true }), { keys: ["1"], submits: true });
+});
+
+test("a question whose own text has a numbered list keeps its real options", () => {
+  const listed = screen("ask-multi-first.txt").replace("Which colors do you want on the release page?",
+    "Which colors do you want on the release page?\n\n1. First idea\n2. Second idea");
+  const dialog = readDialog(listed);
+  assert.equal(dialog.question, "Which colors do you want on the release page? 1. First idea 2. Second idea");
+  assert.deepEqual(dialog.options.map((o) => o.label), ["Red, dark", "Green", "Blue", "Type something"]);
+});
+
+test("a single-select label in brackets is not read as a tick box", () => {
+  const dialog = readDialog(screen("ask-single-middle.txt").replace("1. Small", "1. [A] Small"));
+  assert.equal(dialog.multi, false);
+  assert.equal(dialog.options[0].label, "[A] Small");
+});
+
+test("a Type something row in use stops the keys: a number would become its text", () => {
+  const ticked = readDialog(screen("ask-multi-first.txt").replace("4. [ ] Type something", "4. [✔] my own"));
+  assert.deepEqual(dialogStep(colors, [1], ticked), { stop: "custom" });
+  const cursor = readDialog(screen("ask-multi-first.txt").replace("❯ 1. [ ] Red, dark", "  1. [ ] Red, dark")
+    .replace("  4. [ ] Type something", "❯ 4. [ ] Type something"));
+  assert.equal(cursor.cursor, 3);
+  assert.deepEqual(dialogStep(colors, [1], cursor), { stop: "custom" });
 });
 
 test("only the options that differ from the target are toggled, then the dialog moves on", () => {

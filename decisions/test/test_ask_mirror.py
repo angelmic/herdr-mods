@@ -88,6 +88,8 @@ class AskMirrorTest(unittest.TestCase):
         self.assertIn('question: "Pick toppings"', multi)
         self.assertIn('options: ["Cheese, extra", "Ham"]', multi)
         self.assertNotIn("面板只能選一項", multi)
+        self.assertIn("第 1／2 題。", single)
+        self.assertNotIn("請依序回答", multi)
 
     def test_the_archived_file_records_what_claude_received(self):
         self.pre()

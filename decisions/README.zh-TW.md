@@ -181,7 +181,7 @@ cp decisions/hooks/ask-mirror.py ~/.claude/hooks/
 （matcher `AskUserQuestion`）和 `Stop` 都登記 `python3 ~/.claude/hooks/ask-mirror.py`，寫法見英文版 README。
 
 - 同一次呼叫裡有好幾題時，在面板上要依序回答，因為對話框是一題接一題問的。
-- 其中有複選題時，面板每次按鍵前都會先用 `hc read` 讀對話框：只回答對話框正在問的那一題
+- 其中有複選題時，面板每一步按鍵前都會先用 `hc read` 讀對話框：只回答對話框正在問的那一題
   （所以在終端答過的題目可以略過），只切換和你勾選不同的選項，確認頁顯示你的答案後才按「Submit answers」。
   對話框顯示的內容和預期不同時就停下，請你到終端回答。
 - 對話框沒回答就關掉時（取消，或被別的 hook 擋下），對應的卡片會在下一次提問或該回合結束時從面板移除。
@@ -272,5 +272,5 @@ make report-webhooks SINCE=7d
 npm test    # 在 repo 根目錄執行
 ```
 
-`decision-file.js`（檔案格式）、`groups.js`（依 space 分組）和 `strings.js`（兩種語言）有對應的測試，在 [`test/`](test/)；防呆 hook 也有，`npm test` 會用 Python 的 `unittest` 一起跑。
+`decision-file.js`（檔案格式）、`dialog.js`（讀取 AskUserQuestion 對話框）、`groups.js`（依 space 分組）和 `strings.js`（兩種語言）有對應的測試，在 [`test/`](test/)；防呆 hook 也有，`npm test` 會用 Python 的 `unittest` 一起跑。
 [`RECIPE.md`](RECIPE.md) 是給 agent 重建這個 mod 用的說明。
