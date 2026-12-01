@@ -583,7 +583,7 @@ const askCard = (fields) => parse([
 // A session whose dialog screens come one after another; each press of keys moves to the next.
 // `received` maps each question to the answer Claude gets on Submit: the session's hook then
 // archives the batch to done/, which is how the panel learns the answers were taken.
-function dialogSession(screens, { perRead = false, cards = panelCards, received = null } = {}) {
+function dialogSession(screens, { perRead = false, cards = panelCards, received = null, archivedAskId = "toolu_1" } = {}) {
   const pressed = [], written = [], sent = [];
   const files = new Map(cards.map((c) => [c.path, c.text]));
   const done = (path) => path.replace("/.decisions/", "/.decisions/done/");
@@ -601,7 +601,8 @@ function dialogSession(screens, { perRead = false, cards = panelCards, received 
         if (received && onReview && args.slice(2).join() === "1") {
           for (const c of cards) {
             files.delete(c.path);
-            files.set(done(c.path), `${c.text.replace("status: pending", "status: decided")}`.replace("---\n", `---\ndecision: ${JSON.stringify(received[c.item.question] ?? "")}\n`));
+            files.set(done(c.path), `${c.text.replace("status: pending", "status: decided").replace("ask_id: toolu_1", `ask_id: ${archivedAskId}`)}`
+              .replace("---\n", `---\ndecision: ${JSON.stringify(received[c.item.question] ?? "")}\n`));
           }
         }
         pressed.push(args.slice(2)); if (!perRead) shown += 1; return { code: 0 };
@@ -764,4 +765,44 @@ test("a card that is no longer pending for its dialog gets no keys", async () =>
   await stale.cx.done;
   assert.deepEqual(stale.pressed, []);
   assert.match(stale.panel.message, /no longer belongs/);
+});
+
+test("after Submit, a blank frame and the review again stay unconfirmed, with no key resent", async () => {
+  const review = screen("ask-review.txt").replace("→ Cat", "→ Dog");
+  const pets = panelCards[2].item;
+  const { panel, pressed, written, cx } = dialogSession([review, "", review], { perRead: true });
+  panel.togglePick(pets, 1, cx);
+  panel.decide(pets, "", cx);
+  await cx.done;
+  assert.deepEqual(pressed, [["1"]]);
+  assert.deepEqual(written, []);
+  assert.deepEqual([...panel.pickedOf(pets)], [1]);
+  assert.match(panel.message, /hasn't confirmed/);
+});
+
+test("an archived answer that differs from the ticks, or from another dialog, is not success", async () => {
+  const screens = [screen("ask-review.txt").replace("→ Cat", "→ Dog"), screen("ask-closed.txt")];
+  const pets = panelCards[2].item;
+  const partial = dialogSession(screens, { received: { "Which pets?": "Cat" } });
+  partial.panel.togglePick(pets, 1, partial.cx);
+  partial.panel.decide(pets, "", partial.cx);
+  await partial.cx.done;
+  assert.deepEqual(partial.pressed, [["1"]]);
+  assert.match(partial.panel.message, /didn't take the answer as expected/);
+  const other = dialogSession(screens, { received: { "Which pets?": "Dog" }, archivedAskId: "toolu_9" });
+  other.panel.togglePick(pets, 1, other.cx);
+  other.panel.decide(pets, "", other.cx);
+  await other.cx.done;
+  assert.deepEqual(other.pressed, [["1"]]);
+  assert.match(other.panel.message, /hasn't confirmed/);
+});
+
+test("an old card whose file was archived gets no keys, even on a review that reads the same", async () => {
+  const pets = panelCards[2].item;
+  const archived = dialogSession([screen("ask-review.txt").replace("→ Cat", "→ Dog")], { cards: [{ ...panelCards[2], text: null }] });
+  archived.panel.togglePick(pets, 1, archived.cx);
+  archived.panel.decide(pets, "", archived.cx);
+  await archived.cx.done;
+  assert.deepEqual(archived.pressed, []);
+  assert.match(archived.panel.message, /no longer belongs/);
 });

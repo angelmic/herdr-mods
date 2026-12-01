@@ -59,3 +59,22 @@ test("the WSL writer preserves the Linux body and refuses replaced, archived and
   await assert.rejects(writeWslCard(exec, item, first, next), /not a regular card/);
   assert.equal(await readFile(other, "utf8"), initial);
 });
+
+test("an archived WSL card is read only from .decisions/done", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "decision repo "));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const done = join(folder, ".decisions", "done");
+  await mkdir(done, { recursive: true });
+  const card = "---\ntitle: Pick\nstatus: decided\ndecision: \"A\"\n---\n";
+  await writeFile(join(done, "ask.md"), card);
+  const exec = async (program, argv) => {
+    assert.deepEqual(argv.slice(0, 4), ["--distribution", "Ubuntu", "--cd", done]);
+    const result = await run("python3", argv.slice(6), { cwd: done });
+    return { code: 0, ...result };
+  };
+  const item = { on: "windows", wsl: "Ubuntu", path: join(done, "ask.md") };
+  assert.equal((await readWslCard(exec, item, { archived: true })).text, card);
+  await assert.rejects(readWslCard(exec, item), /Expected a WSL decision card path/);
+  await assert.rejects(readWslCard(exec, { ...item, path: join(folder, ".decisions", "ask.md") }, { archived: true }),
+    /Expected a WSL decision card path/);
+});

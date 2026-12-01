@@ -205,3 +205,13 @@ test("text wrapped across rows still matches, with or without a space at the bre
   const spaced = card({ question: "要先處理哪些審 查節點的設定？", options: ["Red, dark", "Green", "Blue"], multi: true, index: 1, count: 3 });
   assert.equal(dialogStep(spaced, [1], readDialog(cjkScreen)).stop, "elsewhere");
 });
+
+test("the review answer is the card's own row, even when another question reads the same", () => {
+  const twice = screen("ask-review.txt").replace("● Which colors do you want on the release page?\n   → \"Red, dark\"",
+    "● Which pets?\n   → Dog");
+  const review = readDialog(twice);
+  assert.deepEqual(dialogStep(pets, [1], review, { acted: true }), { stop: "mismatch" });
+  assert.deepEqual(dialogStep(pets, [0], review, { acted: true }), { keys: ["1"], submits: true });
+  const short = readDialog(screen("ask-review.txt").replace(" ● Which size?\n   → Large\n", ""));
+  assert.deepEqual(dialogStep(pets, [0], short, { acted: true }), { stop: "mismatch" });
+});

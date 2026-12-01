@@ -130,8 +130,10 @@ export function dialogStep(item, picked, dialog, progress = {}) {
   if (dialog.page === "review") {
     if (!last) return progress.acted ? { done: true } : { stop: "elsewhere", shown: "" };
     if (dialog.tabs !== item.askCount) return { stop: progress.acted ? "mismatch" : "elsewhere", shown: "" };
-    const mine = dialog.answers.find((a) => wrapsTo(a.lines, item.question));
-    return mine && isAnswer(item, picked, mine.answer) ? { keys: ["1"], submits: true } : { stop: "mismatch" };
+    // The review lists every question in order; take the card's own row, not one that reads alike.
+    const mine = dialog.answers.length === item.askCount ? dialog.answers[item.askIndex - 1] : null;
+    const ok = mine && wrapsTo(mine.lines, item.question) && isAnswer(item, picked, mine.answer);
+    return ok ? { keys: ["1"], submits: true } : { stop: "mismatch" };
   }
   if (!isThisQuestion(item, dialog)) {
     if (progress.acted) return last ? { stop: "mismatch" } : { done: true };

@@ -238,7 +238,7 @@ export default class Decisions extends View {
 
   // The card file as it stands now, or null once it is gone (the hook archives answered cards).
   async cardText(item, path = item.path) {
-    if (item.wsl !== undefined) return (await readWslCard(exec, { ...item, path }))?.text ?? null;
+    if (item.wsl !== undefined) return (await readWslCard(exec, { ...item, path }, { archived: path !== item.path }))?.text ?? null;
     return readTextFile(path, { on: item.on ?? null });
   }
 
@@ -265,7 +265,9 @@ export default class Decisions extends View {
     // The hook archives a dialog's cards when a new dialog starts, so a card still pending with its
     // ask_id belongs to the dialog on screen.
     const stillAsked = async () => {
-      if (item.wsl !== undefined) return this.pendingWslCard(item);
+      if (item.wsl !== undefined) {
+        try { return await this.pendingWslCard(item); } catch (e) { throw Object.assign(e, { dialogStop: true }); }
+      }
       const card = parse(await this.cardText(item) ?? "", item.path);
       if (card?.status !== PENDING || card.askId !== item.askId) throw stopped({ stop: "stale" });
     };
@@ -277,7 +279,8 @@ export default class Decisions extends View {
       if (step.done) return;
       if (step.closed) {
         for (let wait = 0; wait < 20; wait++) {
-          const answer = await this.received(item);
+          // A failed read is not an answer either way: keep waiting until the time is up.
+          const answer = await this.received(item).catch(() => null);
           if (answer !== null) {
             if (isAnswer(item, picked, [answer])) return;
             throw stopped({ stop: "mismatch" });
@@ -288,7 +291,7 @@ export default class Decisions extends View {
       }
       if (step.stop && (!sent || waited >= 14)) throw stopped(step);
       if (step.stop) { waited += 1; await cx.sleep(150); screen = await read(); continue; }
-      if (!sent || step.submits) await stillAsked();
+      await stillAsked();
       await run(["keys", item.requester, ...step.keys]);
       progress = { toggled: progress.toggled || step.toggled, acted: progress.acted || step.acted, submitted: step.submits };
       sent += 1; waited = 0;

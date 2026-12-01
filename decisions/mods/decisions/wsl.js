@@ -58,9 +58,10 @@ finally:
     os.close(folder)
 `;
 
-async function runCard(exec, { on, wsl, path }, script, args, { timeout } = {}) {
+// `archived` reads a card the session's hook moved to .decisions/done/; writes stay in .decisions/.
+async function runCard(exec, { on, wsl, path }, script, args, { timeout, archived = false } = {}) {
   const cwd = path.slice(0, path.lastIndexOf("/"));
-  if (!cwd.endsWith("/.decisions") || !path.endsWith(".md") || /(?:^|\/)\.{1,2}(?:\/|$)|[\u0000-\u001f]/u.test(path)) {
+  if (!cwd.endsWith(archived ? "/.decisions/done" : "/.decisions") || !path.endsWith(".md") || /(?:^|\/)\.{1,2}(?:\/|$)|[\u0000-\u001f]/u.test(path)) {
     throw new Error("Expected a WSL decision card path.");
   }
   const result = await wslExec(exec, "python3", ["-c", script, path, ...args], {
