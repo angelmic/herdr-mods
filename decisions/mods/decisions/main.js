@@ -294,10 +294,10 @@ export default class Decisions extends View {
     // Without reading the dialog, its number keys answer whichever question it shows: keep order.
     const earlier = asked && !this.readsDialog(item)
       && this.batchOf(item).find((o) => o.askIndex < item.askIndex && isPending(o));
-    if (earlier) { this.message = this.text.answerInOrder(earlier.title); cx.notify(); return; }
+    if (earlier) { this.say(this.text.answerInOrder(earlier.title), cx); return; }
     const picked = item.multiSelect ? [...this.pickedOf(item)].sort((a, b) => a - b) : [item.options.indexOf(decision)];
     if (asked && item.multiSelect && decision !== REJECTED) {
-      if (!picked.length) { this.message = this.text.pickFirst; cx.notify(); return; }
+      if (!picked.length) { this.say(this.text.pickFirst, cx); return; }
       decision = answerText(picked.map((i) => item.options[i]));
     }
     this.busy.add(item.key);
@@ -336,6 +336,13 @@ export default class Decisions extends View {
         this.refresh(cx); cx.notify();
       }
     });
+    cx.notify();
+  }
+
+  // A message the next read of the folders leaves on screen for a while.
+  say(message, cx) {
+    this.message = message;
+    this.keepMessageUntil = Date.now() + MESSAGE_MS;
     cx.notify();
   }
 

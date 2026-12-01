@@ -596,7 +596,7 @@ function dialogSession(screens, { perRead = false, cards = panelCards } = {}) {
       if (args[0] === "send") sent.push(args.slice(2));
       return { code: 0 };
     },
-    readTextFile: async (path) => panelCards.find((c) => c.path === path).text,
+    readTextFile: async (path) => cards.find((c) => c.path === path).text,
     writeTextFile: async (path, text) => { written.push({ path, text }); },
   });
   const panel = new Decisions();

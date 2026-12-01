@@ -18,17 +18,10 @@ export function answerText(labels) {
   return labels.map((label) => (label.includes(",") ? `"${label}"` : label)).join(", ");
 }
 
-/** The labels in an answer text, the inverse of answerText. */
-export function answerLabels(text) {
-  const labels = [], s = String(text ?? "").trim();
-  for (let at = 0; at < s.length;) {
-    const quoted = s[at] === '"';
-    const close = quoted ? s.indexOf('", ', at + 1) : s.indexOf(", ", at);
-    const end = close >= 0 ? close : quoted && s.endsWith('"') ? s.length - 1 : s.length;
-    labels.push(s.slice(quoted ? at + 1 : at, end));
-    at = end + (quoted ? 3 : 2);
-  }
-  return labels;
+// Every order of the labels: the review lists ticks in the order they were made.
+function orders(labels) {
+  if (labels.length < 2) return [labels];
+  return labels.flatMap((label, i) => orders(labels.filter((_, j) => j !== i)).map((rest) => [label, ...rest]));
 }
 
 /**
@@ -97,8 +90,6 @@ function isThisQuestion(item, dialog) {
       && squash(label).startsWith(squash(dialog.options[i].label)));
 }
 
-const sameLabels = (a, b) => JSON.stringify(a.map(squash).sort()) === JSON.stringify(b.map(squash).sort());
-
 /**
  * The next keys that answer `item` with the options at `picked` (positions in item.options),
  * judged from what the dialog shows now. `progress` says what earlier steps did. Returns
@@ -113,9 +104,8 @@ export function dialogStep(item, picked, dialog, progress = {}) {
   if (!dialog) return { stop: progress.acted ? "mismatch" : "unreadable" };
   if (dialog.page === "review") {
     if (!last) return progress.acted ? { done: true } : { stop: "elsewhere", shown: "" };
-    // The review lists ticks in the order they were made, so compare them as a set.
     const mine = dialog.answers.find((a) => squash(a.question) === squash(item.question));
-    const ok = mine && sameLabels(answerLabels(mine.answer), picked.map((i) => item.options[i]));
+    const ok = mine && orders(picked.map((i) => item.options[i])).some((order) => squash(answerText(order)) === squash(mine.answer));
     return ok ? { keys: ["1"], submits: true } : { stop: "mismatch" };
   }
   if (!isThisQuestion(item, dialog)) {

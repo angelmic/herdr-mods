@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { readDialog, dialogStep, answerText, answerLabels } from "../mods/decisions/dialog.js";
+import { readDialog, dialogStep, answerText } from "../mods/decisions/dialog.js";
 import { parse } from "../mods/decisions/decision-file.js";
 
 const screen = (name) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8");
@@ -71,9 +71,6 @@ test("a dialog left in the history above the prompt reads as none", () => {
 test("answers read the way Claude reports them: labels with a comma quoted", () => {
   assert.equal(answerText(["Red, dark", "Green"]), "\"Red, dark\", Green");
   assert.equal(answerText(["Large"]), "Large");
-  for (const labels of [["Red, dark", "Green"], ["Green", "Red, dark"], ["Large"], ["A, b", "C, d"]]) {
-    assert.deepEqual(answerLabels(answerText(labels)), labels);
-  }
 });
 
 test("an older dialog in the history above another prompt reads as none", () => {
@@ -89,6 +86,10 @@ test("a review page without Submit answers reads as none", () => {
 test("the review lists ticks in the order they were made, and it still submits", () => {
   const review = readDialog(screen("ask-review.txt").replace("→ Cat", "→ Fish, Cat"));
   assert.deepEqual(dialogStep(pets, [0, 2], review, { acted: true }), { keys: ["1"], submits: true });
+  assert.deepEqual(dialogStep(pets, [0, 1], review, { acted: true }), { stop: "mismatch" });
+  const quoted = card({ question: "Which pets?", options: ['"Fast" mode', "Slow, steady"], multi: true, index: 3, count: 3 });
+  const both = readDialog(screen("ask-review.txt").replace("→ Cat", '→ "Slow, steady", "Fast" mode'));
+  assert.deepEqual(dialogStep(quoted, [0, 1], both, { acted: true }), { keys: ["1"], submits: true });
 });
 
 test("a question whose own text has a numbered list keeps its real options", () => {
