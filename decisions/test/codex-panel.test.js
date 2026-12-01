@@ -1,4 +1,5 @@
 import { registerHooks } from "node:module";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parse } from "../mods/decisions/decision-file.js";
@@ -570,4 +571,80 @@ test("Windows handwritten records edit the exact remote header and keep local co
   read = original;
   await assert.rejects(panel.record({ ...item, on: null, requester: "t3" }, "Yes", note), /local snapshot changed/);
   assert.deepEqual(calls.slice(2), [[path, note, original]]);
+});
+
+const screen = (name) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8");
+const askCard = (fields) => parse([
+  "---", `title: ${fields.question}`, "status: pending", "requester: t7", `options: ${JSON.stringify(fields.options)}`,
+  "source: askuserquestion", `question: ${JSON.stringify(fields.question)}`, ...(fields.multi ? ["multi_select: true"] : []),
+  "ask_id: toolu_1", `ask_index: ${fields.index}`, "ask_count: 3", "---", fields.question,
+].join("\n"), `/repo/.decisions/ask-${fields.index}.md`);
+
+// A session whose dialog screens come one after another; each press of keys moves to the next.
+function dialogSession(screens) {
+  const pressed = [], written = [];
+  let shown = 0;
+  Object.assign(runtime, {
+    panes: () => [], spaces: () => [],
+    hc: async (args) => {
+      if (args[0] === "read") return { code: 0, stdout: screens[Math.min(shown, screens.length - 1)] };
+      if (args[0] === "keys") { pressed.push(args.slice(2)); shown += 1; return { code: 0 }; }
+      return { code: 0 };
+    },
+    readTextFile: async (path) => panelCards.find((c) => c.path === path).text,
+    writeTextFile: async (path, text) => { written.push({ path, text }); },
+  });
+  const panel = new Decisions();
+  panel.text = strings("en");
+  panel.busy = new Set(); panel.notes = new Map(); panel.rejecting = new Set(); panel.toggled = new Set();
+  panel.refresh = () => {};
+  panel.projects = [{ items: panelCards.map((c) => c.item) }];
+  const cx = { notify() {}, sleep: async () => {}, spawn(work) { this.done = work(cx); } };
+  return { panel, pressed, written, cx };
+}
+
+const panelCards = [
+  { question: "Which colors do you want on the release page?", options: ["Red, dark", "Green", "Blue"], multi: true, index: 1 },
+  { question: "Which size?", options: ["Small", "Large"], multi: false, index: 2 },
+  { question: "Which pets?", options: ["Cat", "Dog", "Fish"], multi: true, index: 3 },
+].map((fields) => {
+  const item = askCard(fields);
+  item.key = item.id;
+  return { item, path: item.path, text: `---\ntitle: ${item.title}\nstatus: pending\n---\n` };
+});
+
+test("a multi-select card toggles only what differs from the dialog, then moves on", async () => {
+  const prechecked = screen("ask-multi-prechecked.txt");
+  const toggled = prechecked.replace("[✔] Red, dark", "[ ] Red, dark").replace("[ ] Green", "[✔] Green").replace("[ ] Blue", "[✔] Blue");
+  const { panel, pressed, written, cx } = dialogSession([prechecked, toggled, screen("ask-single-middle.txt")]);
+  const [colors] = panelCards.map((c) => c.item);
+  panel.decide(colors, "", cx);
+  assert.equal(pressed.length, 0, "nothing is pressed before an option is ticked");
+  assert.match(panel.message, /Tick at least one option/);
+  panel.togglePick(colors, 1, cx);
+  panel.togglePick(colors, 2, cx);
+  panel.decide(colors, "", cx);
+  await cx.done;
+  assert.deepEqual(pressed, [["1", "2", "3"], ["right"]]);
+  assert.match(written[0].text, /decision: "Green, Blue"/);
+  assert.equal(panel.pickedOf(colors).size, 0, "the draft clears once answered");
+});
+
+test("a later card in a multi-select batch answers the question the dialog shows, without the in-order rule", async () => {
+  const { panel, pressed, cx } = dialogSession([screen("ask-multi-last.txt"), screen("ask-multi-last.txt").replace("[ ] Dog", "[✔] Dog"),
+    screen("ask-review.txt").replace("→ Cat", "→ Dog"), screen("ask-closed.txt")]);
+  const pets = panelCards[2].item;
+  panel.togglePick(pets, 1, cx);
+  panel.decide(pets, "", cx);
+  await cx.done;
+  assert.deepEqual(pressed, [["2"], ["right"], ["1"]]);
+});
+
+test("a dialog on another question gets no keys", async () => {
+  const { panel, pressed, cx } = dialogSession([screen("ask-multi-first.txt")]);
+  const size = panelCards[1].item;
+  panel.decide(size, "Large", cx);
+  await cx.done;
+  assert.deepEqual(pressed, []);
+  assert.match(panel.message, /dialog is on "Which colors do you want on the release page\?" now/);
 });

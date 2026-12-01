@@ -194,9 +194,10 @@ Then add it to the `Stop` hooks in `~/.claude/settings.json`:
 AskUserQuestion dialog on the panel too, so you can answer at the desk or from the phone app. Each
 question becomes a pending file marked `source: askuserquestion`. Clicking an option on the panel
 presses its number key in the session's dialog (and "Submit answers" after the last of several
-questions). A rejection, a note, or an option past the ninth closes the dialog with Esc and sends
-your words instead. An answer given in the terminal or the phone app is recorded in the file, and
-the file moves to `.decisions/done/` either way.
+questions). A multi-select question (`multi_select: true`) shows its options as ticks and a Send
+button. A rejection, a note, or an option past the ninth closes the dialog with Esc and sends
+your words instead. The file moves to `.decisions/done/` with the answer Claude received, wherever
+it was given.
 
 ```sh
 cp decisions/hooks/ask-mirror.py ~/.claude/hooks/
@@ -212,6 +213,11 @@ Register the same command for three events in `~/.claude/settings.json`:
 
 - Several questions in one call must be answered in order on the panel; the dialog asks them one
   after another.
+- When one of them is multi-select, the panel reads the session's dialog with `hc read` before each
+  key: it answers the question the dialog shows (so questions answered in the terminal can be
+  skipped), toggles only the options that differ from your ticks, and presses "Submit answers"
+  only after the review page shows your answer. If the dialog shows anything else, it stops and
+  asks you to answer in the terminal.
 - A dialog that closes without an answer (cancelled, or denied by another hook) leaves the panel at
   the next question or when the turn ends.
 - This dialog integration applies to Claude Code. Use the [Codex card helper](#plain-text-decisions-in-codex)
@@ -304,5 +310,5 @@ files, and point `roots` at them to try the panel without a real session.
 npm test    # from the repository root
 ```
 
-`decision-file.js` (the file format), `groups.js` (grouping by space) and `strings.js` (the two languages) are covered by tests in
+`decision-file.js` (the file format), `dialog.js` (reading the AskUserQuestion dialog), `groups.js` (grouping by space) and `strings.js` (the two languages) are covered by tests in
 [`test/`](test/), and so is the guard, which `npm test` runs with Python's `unittest`. [`RECIPE.md`](RECIPE.md) describes the mod for an agent that rebuilds it.

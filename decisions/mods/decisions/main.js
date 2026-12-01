@@ -15,6 +15,7 @@ import {
   Accordion, AccordionItem, AccordionHeader, AccordionPanel, AccordionTrigger,
 } from "gpui-base";
 import { parse, withMeta, decisionHeader, decidedMeta, segments, answerKeys, PENDING, DECIDED, APPROVED, REJECTED, ASKED, CODEX, CODEX_STRUCTURED } from "./decision-file.js";
+import { readDialog, dialogStep, answerText } from "./dialog.js";
 import { strings } from "./strings.js";
 import { bySpace } from "./groups.js";
 import { addressOf, requesterLabel, placesOf, newlyPending } from "./places.js";
@@ -51,6 +52,7 @@ function wakeLabel(state) {
 
 export default class Decisions extends View {
   notifications = new Map();
+  picked = new Map();
   launchCandidate = null;
   answeredOpen = false;
 
@@ -205,18 +207,70 @@ export default class Decisions extends View {
     catch (e) { await shellWrite(String(e)); }
   }
 
+  // The cards of one AskUserQuestion call: the dialog asks them one tab after another.
+  batchOf(item) {
+    return this.projects.flatMap((p) => p.items)
+      .filter((o) => o.source === ASKED && o.askId === item.askId && o.on === item.on && o.wsl === item.wsl);
+  }
+
+  // A batch with a multi-select question is answered by reading the dialog first: an option the
+  // person ticked in the terminal stays ticked, and a question answered there is not asked again.
+  readsDialog(item) {
+    return item.source === ASKED && (item.multiSelect || this.batchOf(item).some((o) => o.multiSelect));
+  }
+
+  // The options ticked on a multi-select card, kept per dialog and option list so a refreshed or
+  // replaced card starts empty.
+  draftKey(item) { return `${item.key}|${item.askId}|${JSON.stringify(item.options)}`; }
+
+  pickedOf(item) {
+    if (!this.picked.has(this.draftKey(item))) this.picked.set(this.draftKey(item), new Set());
+    return this.picked.get(this.draftKey(item));
+  }
+
+  togglePick(item, at, cx) {
+    const picked = this.pickedOf(item);
+    if (picked.has(at)) picked.delete(at); else picked.add(at);
+    cx.notify();
+  }
+
+  // Reads the dialog, presses the keys it calls for, and reads again, until the card's answer is in.
+  // Stops without pressing more when the dialog shows something else: no key is sent twice blindly.
+  async answerOnScreen(item, picked, run, cx) {
+    const read = async () => {
+      if (item.wsl !== undefined) await this.requireWsl(item, { requester: true });
+      const r = await hc(["read", item.requester]);
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
+      return r.stdout;
+    };
+    let screen = await read(), progress = {};
+    for (let round = 0; round < 6; round++) {
+      const step = dialogStep(item, picked, readDialog(screen), progress);
+      if (step.done) return;
+      if (step.stop) throw new Error(this.text.dialogStopped(step));
+      await run(["keys", item.requester, ...step.keys]);
+      progress = { toggled: progress.toggled || step.toggled, acted: progress.acted || step.acted, submitted: step.submits };
+      const before = screen;
+      for (let wait = 0; wait < 12 && screen === before; wait++) { await cx.sleep(150); screen = await read(); }
+    }
+    throw new Error(this.text.dialogStopped({ stop: "mismatch" }));
+  }
+
   // A mirrored AskUserQuestion is answered in the dialog the session is showing: the option's
-  // number key. A rejection, a note, or an option past the ninth closes the dialog and says it in
-  // words instead. The session's PostToolUse hook archives the file once the dialog returns.
-  async answerDialog(item, decision, note) {
+  // number key, or for a batch with a multi-select question the keys the dialog calls for. A
+  // rejection or a note closes the dialog and says it in words instead. The session's PostToolUse
+  // hook archives the file with the answer Claude received.
+  async answerDialog(item, decision, note, picked, cx) {
     if (item.wsl !== undefined) await this.pendingWslCard(item);
-    const keys = decision === REJECTED || note ? null : answerKeys(item, decision);
     const run = async (args) => {
       if (item.wsl !== undefined) await this.requireWsl(item, { requester: true });
       const r = await hc(args);
       if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
     };
-    if (keys) await run(["keys", item.requester, ...keys]);
+    const answering = decision !== REJECTED && !note;
+    const keys = answering && !this.readsDialog(item) ? answerKeys(item, decision) : null;
+    if (answering && this.readsDialog(item)) await this.answerOnScreen(item, picked, run, cx);
+    else if (keys) await run(["keys", item.requester, ...keys]);
     else {
       await run(["keys", item.requester, "esc"]);
       await run(["send", item.requester, this.text.dialogReply({ title: item.title, rejected: decision === REJECTED, label: this.label(decision), note })]);
@@ -227,17 +281,21 @@ export default class Decisions extends View {
   decide(item, decision, cx) {
     if (this.busy.has(item.key)) return;
     const asked = item.source === ASKED && Boolean(item.requester);
-    // The dialog shows several questions one after another; its number keys answer the current one.
-    const earlier = asked && this.projects.flatMap((p) => p.items)
-      .find((o) => o.source === ASKED && o.askId === item.askId && o.on === item.on && o.wsl === item.wsl
-        && o.askIndex < item.askIndex && isPending(o));
+    // Without reading the dialog, its number keys answer whichever question it shows: keep order.
+    const earlier = asked && !this.readsDialog(item)
+      && this.batchOf(item).find((o) => o.askIndex < item.askIndex && isPending(o));
     if (earlier) { this.message = this.text.answerInOrder(earlier.title); cx.notify(); return; }
+    const picked = item.multiSelect ? [...this.pickedOf(item)].sort((a, b) => a - b) : [item.options.indexOf(decision)];
+    if (asked && item.multiSelect && decision !== REJECTED) {
+      if (!picked.length) { this.message = this.text.pickFirst; cx.notify(); return; }
+      decision = answerText(picked.map((i) => item.options[i]));
+    }
     this.busy.add(item.key);
     const note = (this.notes.get(item.key)?.value() ?? "").trim();
     cx.spawn(async (cx) => {
       try {
         if (asked) {
-          this.message = await this.answerDialog(item, decision, note);
+          this.message = await this.answerDialog(item, decision, note, picked, cx);
           this.notifications.set(item.key, "confirmed");
           await this.record(item, decision, note).catch(() => null);
         } else if (item.source === CODEX) {
@@ -259,7 +317,7 @@ export default class Decisions extends View {
           await this.record(item, decision, note);
           this.message = await this.tell(item, decision, note);
         }
-        this.notes.delete(item.key); this.rejecting.delete(item.key);
+        this.notes.delete(item.key); this.rejecting.delete(item.key); this.picked.delete(this.draftKey(item));
       } catch (e) { this.message = this.text.writeFailed(e.message ?? e); }
       finally { this.busy.delete(item.key); this.refresh(cx); cx.notify(); }
     });
@@ -411,6 +469,8 @@ export default class Decisions extends View {
     const rejecting = this.rejecting.has(item.key);
     const text = this.text, pending = isPending(item), open = pending !== this.toggled.has(item.key), busy = this.busy.has(item.key);
     const choices = item.options.length ? item.options : [APPROVED];
+    const multi = item.source === ASKED && item.multiSelect;
+    const picks = this.picked.get(this.draftKey(item)) ?? new Set();
     const codex = item.source === CODEX;
     const structured = item.source === CODEX_STRUCTURED;
     const hasCodexReply = codex && (!pending || item.detailsPending);
@@ -444,8 +504,11 @@ export default class Decisions extends View {
           .when(rejecting, (e) => e.child(h_flex().w_full().gap(6)
             .child(this.button(`dec-reject-send-${key}`, busy ? text.working : text.sendReject, t, true, (_e, cx) => this.decide(item, REJECTED, cx)))
             .child(this.button(`dec-reject-cancel-${key}`, text.cancel, t, false, (_e, cx) => this.cancelReject(item.key, cx)))))
+          .when(!rejecting && multi, (e) => e.child(h_flex().w_full().flex_wrap().gap(6)
+            .children(item.options.map((choice, i) => this.button(`dec-pick-${key}-${i}`, `${picks.has(i) ? "☑" : "☐"} ${choice}`, t, picks.has(i), (_e, cx) => this.togglePick(item, i, cx))))))
           .when(!rejecting, (e) => e.child(h_flex().w_full().flex_wrap().gap(6)
-            .children(choices.map((choice, i) => this.button(`dec-yes-${key}-${i}`, busy ? text.working : this.label(choice), t, true, (_e, cx) => this.decide(item, choice, cx))))
+            .when(multi, (e) => e.child(this.button(`dec-send-${key}`, busy ? text.working : text.sendPicked(picks.size), t, true, (_e, cx) => this.decide(item, "", cx))))
+            .when(!multi, (e) => e.children(choices.map((choice, i) => this.button(`dec-yes-${key}-${i}`, busy ? text.working : this.label(choice), t, true, (_e, cx) => this.decide(item, choice, cx)))))
             .child(this.button(`dec-no-${key}`, text.reject, t, false, (_e, cx) => this.startReject(item, cx)))
             .when(!this.notes.has(item.key), (e) => e.child(this.button(`dec-addnote-${key}`, text.addNote, t, false, (_e, cx) => this.addNote(item.key, cx)))))))
         .when(!pending && Boolean(item.decision), (e) => e.child(div().text_size(11).text_color(t.muted).child(text.decidedLine(this.label(item.decision), item.note))))

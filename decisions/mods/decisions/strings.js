@@ -104,6 +104,14 @@ const en = {
   dialogReply: ({ title, rejected, label, note }) => rejected
     ? `[decisions panel] I rejected "${title}"${note ? `. Reason: ${note}` : ""}. Do not proceed as proposed; adjust to the reason.`
     : `[decisions panel] For "${title}" I chose: ${label}${note ? `. Note: ${note}` : ""}.`,
+  sendPicked: (count) => (count ? `Send ${count} chosen` : "Send"),
+  pickFirst: "Tick at least one option first, or reject with a reason.",
+  dialogStopped: ({ stop, shown }) => ({
+    unreadable: "Couldn't find the question dialog in that session. Answer it in the terminal.",
+    elsewhere: shown
+      ? `The session's dialog is on "${shown}" now. Answer that one first, or answer in the terminal.`
+      : "The session's dialog is on its review page. Answer in the terminal.",
+  })[stop] ?? "The dialog didn't take the answer as expected, so no more keys were pressed. Check the terminal.",
 };
 
 const zhTW = {
@@ -209,6 +217,14 @@ const zhTW = {
   dialogReply: ({ title, rejected, label, note }) => rejected
     ? `[決策面板] 「${title}」我駁回${note ? `。原因：${note}` : ""}。請不要照原提案進行，依原因調整後續做法。`
     : `[決策面板] 「${title}」我選：${label}${note ? `。備註：${note}` : ""}。`,
+  sendPicked: (count) => (count ? `送出 ${count} 項` : "送出"),
+  pickFirst: "請先勾選至少一個選項，或附原因駁回",
+  dialogStopped: ({ stop, shown }) => ({
+    unreadable: "在那個 session 找不到選擇題對話框，請到終端回答",
+    elsewhere: shown
+      ? `對話框目前在問「${shown}」，請先回答那一題，或到終端回答`
+      : "對話框目前在確認頁，請到終端回答",
+  })[stop] ?? "對話框的反應和預期不同，已停止按鍵，請到終端確認",
 };
 
 const LANGUAGES = { en, "zh-TW": zhTW };

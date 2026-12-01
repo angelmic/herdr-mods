@@ -55,6 +55,8 @@ export function parse(text, path) {
     askId: unquote(meta.ask_id ?? ""),
     askIndex: Number(unquote(meta.ask_index ?? "")) || 0,
     askCount: Number(unquote(meta.ask_count ?? "")) || 0,
+    question: unquote(meta.question ?? ""),
+    multiSelect: unquote(meta.multi_select ?? "") === "true",
     body: match[2].trim(),
   };
 }
