@@ -215,3 +215,23 @@ test("the review answer is the card's own row, even when another question reads 
   const short = readDialog(screen("ask-review.txt").replace(" ● Which size?\n   → Large\n", ""));
   assert.deepEqual(dialogStep(pets, [0], short, { acted: true }), { stop: "mismatch" });
 });
+
+test("a review answer that two tick sets could both have printed gets no Submit", () => {
+  const alike = card({ question: "Which snacks should we order?", options: ["Ice cream", "Icecream", "Fruit, fresh"], multi: true, index: 1, count: 1 });
+  const wrapped = readDialog(screen("ask-one-review.txt").replace('→ "Fruit, fresh", Ice cream', "→ Ice\n     cream"));
+  assert.deepEqual(wrapped.answers[0].answer, ["Ice", "cream"]);
+  assert.deepEqual(dialogStep(alike, [0], wrapped, { acted: true }), { stop: "mismatch" });
+  assert.deepEqual(dialogStep(alike, [1], wrapped, { acted: true }), { stop: "mismatch" });
+  const oneLine = readDialog(screen("ask-one-review.txt").replace('→ "Fruit, fresh", Ice cream', "→ Ice cream"));
+  assert.deepEqual(dialogStep(alike, [0], oneLine, { acted: true }), { keys: ["1"], submits: true });
+  assert.deepEqual(dialogStep(alike, [1], oneLine, { acted: true }), { stop: "mismatch" });
+});
+
+test("a review answer wrapped where only one tick set fits still submits", () => {
+  const english = readDialog(screen("ask-one-review.txt").replace('→ "Fruit, fresh", Ice cream', '→ "Fruit, fresh", Ice\n     cream'));
+  assert.deepEqual(dialogStep(snacks, [0, 2], english, { acted: true }), { keys: ["1"], submits: true });
+  const cjkCard = card({ question: "Which snacks should we order?", options: ["冰淇淋", "洋芋片", "水果"], multi: true, index: 1, count: 1 });
+  const cjk = readDialog(screen("ask-one-review.txt").replace('→ "Fruit, fresh", Ice cream', "→ 水果, 冰\n     淇淋"));
+  assert.deepEqual(dialogStep(cjkCard, [0, 2], cjk, { acted: true }), { keys: ["1"], submits: true });
+});
+

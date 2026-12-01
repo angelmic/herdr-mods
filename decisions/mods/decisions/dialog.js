@@ -37,9 +37,22 @@ function orders(labels) {
   return labels.flatMap((label, i) => orders(labels.filter((_, j) => j !== i)).map((rest) => [label, ...rest]));
 }
 
-/** Whether an answer text, as Claude reports or reviews it, is these options ticked in any order. */
+/**
+ * Whether an answer text, as Claude reports or reviews it, is these options ticked in any order and
+ * no other set of the card's options: wrapped rows can read alike ("Ice" "cream" fits both
+ * "Ice cream" and "Icecream"), and an answer that fits two sets proves neither.
+ */
 export function isAnswer(item, picked, lines) {
-  return orders(picked.map((i) => item.options[i])).some((order) => wrapsTo(lines, answerText(order)));
+  const fits = (set) => orders(set.map((i) => item.options[i])).some((order) => wrapsTo(lines, answerText(order)));
+  const want = [...picked].sort((a, b) => a - b).join();
+  // AskUserQuestion offers at most 4 options; past 6 the sets get too many to list, so ask for one row.
+  if (item.options.length > 6) return lines.length === 1 && fits(picked);
+  const sets = [];
+  for (let mask = 1; mask < 1 << item.options.length; mask++) {
+    const set = item.options.map((_, i) => i).filter((i) => mask & (1 << i));
+    if (fits(set)) sets.push(set.join());
+  }
+  return sets.length === 1 && sets[0] === want;
 }
 
 /**
