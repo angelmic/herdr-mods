@@ -227,6 +227,41 @@ test("a review answer that two tick sets could both have printed gets no Submit"
   assert.deepEqual(dialogStep(alike, [1], oneLine, { acted: true }), { stop: "mismatch" });
 });
 
+// Claude Code 2.1.334 draws a rule before every row of the question: "│ " on the question page and
+// " │ " on the review page. Both screens were captured at 84 columns, where the question wraps.
+const disk = card({
+  question: "磁碟只剩 12.6 GiB，而且還在掉。接下來 #127 的固定測試組需要空間。cleanmymac 找到一項可以清的。另外模擬器 dyld 快取有 19.6 GB，屬於 root，只能由你自己用 sudo 清，指令在掃描報告裡。要清哪些？",
+  options: ["DerivedData-CLI（3.3 GB）", "我自己清 dyld 快取（19.6 GB）"], multi: true, index: 1, count: 1,
+});
+
+test("a question drawn with a rule before each row reads without the rule", () => {
+  const page = readDialog(screen("ask-gutter-question.txt"));
+  assert.deepEqual(page.lines, [
+    "磁碟只剩 12.6 GiB，而且還在掉。接下來 #127 的固定測試組需要空間。cleanmymac",
+    "找到一項可以清的。另外模擬器 dyld 快取有 19.6 GB，屬於 root，只能由你自己用 sudo",
+    "清，指令在掃描報告裡。要清哪些？",
+  ]);
+  assert.equal(page.multi, true);
+  assert.deepEqual(dialogStep(disk, [0, 1], page), { keys: ["1", "2"], toggled: true });
+  const ticked = readDialog(screen("ask-gutter-question.txt").replace("1. [ ]", "1. [✔]").replace("2. [ ]", "2. [✔]"));
+  assert.deepEqual(dialogStep(disk, [0, 1], ticked, { toggled: true }), { keys: ["right"], acted: true });
+});
+
+test("a review page drawn with a rule before each row of the question still submits", () => {
+  const review = readDialog(screen("ask-gutter-review.txt"));
+  assert.deepEqual(review.answers, [{
+    question: "磁碟只剩 12.6 GiB，而且還在掉。接下來 #127 的固定測試組需要空間。cleanmymac 找到一項可以清的。另外模擬器 dyld 快取有 19.6 GB，屬於 root，只能由你自己用 sudo 清，指令在掃描報告裡。要清哪些？",
+    lines: [
+      "磁碟只剩 12.6 GiB，而且還在掉。接下來 #127 的固定測試組需要空間。cleanmymac",
+      "找到一項可以清的。另外模擬器 dyld 快取有 19.6 GB，屬於 root，只能由你自己用",
+      "sudo 清，指令在掃描報告裡。要清哪些？",
+    ],
+    answer: ["DerivedData-CLI（3.3 GB）, 我自己清 dyld 快取（19.6 GB）"],
+  }]);
+  assert.deepEqual(dialogStep(disk, [0, 1], review, { toggled: true, acted: true }), { keys: ["1"], submits: true });
+  assert.deepEqual(dialogStep(disk, [0], review, { toggled: true, acted: true }), { stop: "mismatch" });
+});
+
 test("a review answer wrapped where only one tick set fits still submits", () => {
   const english = readDialog(screen("ask-one-review.txt").replace('→ "Fruit, fresh", Ice cream', '→ "Fruit, fresh", Ice\n     cream'));
   assert.deepEqual(dialogStep(snacks, [0, 2], english, { acted: true }), { keys: ["1"], submits: true });

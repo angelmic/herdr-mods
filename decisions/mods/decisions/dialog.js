@@ -10,8 +10,11 @@ const TAB_BAR = /^\s*←.*→\s*$/;
 const RULE = /^\s*[─━]{3,}/;
 const OPTION = /^\s{0,4}([❯›>]\s*)?(\d+)\.\s+(?:\[([ ✔✓xX×])\]\s+)?(.*?)\s*$/;
 const REVIEW = "Review your answers";
+// Claude Code 2.1.334 draws a rule before every row of a question: "│ " on its page, " │ " on the review.
+const RULED = /^\s*│ ?/;
 
 const spaced = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
+const unruled = (line) => line.replace(RULED, "").trim();
 
 // Whether lines wrapped from `text` read back as it: each break may have taken one space or none
 // (a wrap inside CJK text), and every other space must match.
@@ -94,7 +97,7 @@ function readQuestion(lines, tabs) {
     if (m[3] !== undefined) multi = true;
     options.push({ label: m[4], checked: m[3] !== undefined && m[3] !== " " });
   }
-  const rows = lines.slice(0, start).map((line) => line.trim()).filter(Boolean);
+  const rows = lines.slice(0, start).map(unruled).filter(Boolean);
   return { page: "question", tabs, question: rows.join(" "), lines: rows, multi, cursor, options };
 }
 
@@ -103,7 +106,7 @@ function readReview(body, tabs) {
   let field = null, submit = false;
   const start = body.findIndex((l) => l.trim() === REVIEW) + 1;
   for (const [at, line] of body.slice(start).entries()) {
-    const text = line.trim();
+    const text = unruled(line);
     const option = OPTION.exec(line);
     if (option) {
       if (option[2] === "1" && option[4] === "Submit answers") submit = true;
